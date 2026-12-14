@@ -2,16 +2,16 @@
 
 ## 边界
 
-`annw-mod-manager` 分为四个可独立测试的部分：
+桌面管理器使用独立核心与本地部署层：
 
 | 组件 | 负责 | 不负责 |
 |---|---|---|
 | React UI | 展示目录、实例、兼容警告、操作计划、进度和设置 | 直接访问任意本地文件或实现哈希校验 |
 | Tauri 命令层 | 身份无关的桌面编排、事件进度、客户端版本检查 | 第二套验包或安装规则 |
-| `annw-mod-core` | Schema、验包、路径、SemVer 计划、签名、候选 URL | 游戏目录写操作、窗口 UI |
+| `annw-mod-core`（独立 `annw-mod-schema` 项目） | Schema、验包、路径、SemVer 计划、签名、候选 URL | 游戏目录写操作、窗口 UI |
 | `annw-mod-local` | Steam 发现、账本、缓存、备份、事务和健康检查 | 窗口 UI、远端权限 |
 
-`annw-mod-tool` 和桌面端复用同一核心与本地实现，元数据 CI 固定 CLI 版本，避免发布工具与客户端产生不同的安全语义。
+CLI 源码位于 `annw-mod-meta`。CLI 与桌面端固定引用独立 `annw-mod-schema` 的同一核心版本；游戏发现和事务部署只属于管理器的 `annw-mod-local`，不进入元数据发布依赖。
 
 ## 启动流程
 

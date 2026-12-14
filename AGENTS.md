@@ -1,6 +1,6 @@
 # ANNW Mod Manager maintenance constraints
 
-- Keep the registry schema, CLI validation, and client verification on the same Rust core implementation. Do not duplicate safety rules in TypeScript.
+- Keep registry schema, CLI validation, and client verification on the independent annw-mod-schema Rust core; CLI and author/maintainer Skills live in annw-mod-meta. Do not duplicate safety rules in TypeScript.
 - Ordinary mods may write only within the approved BepInEx payload directories. BepInEx core and Doorstop belong exclusively to the runtime component; game files and root-level uninstall scripts are not mod payloads.
 - Assembly-CSharp SHA-256 is the game compatibility authority. Display versions are advisory. Runtime/game incompatibility is a visible warning, not an installation block.
 - The manager starts metadata refreshes at launch and on manual request only. Mod downloads and upgrades are user initiated. There is no game-process check, profile hot switching, or lockfile sharing in the first version.

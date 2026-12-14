@@ -17,7 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-annw-mod-core = { path = "../../../crates/core" }
+annw-mod-core.workspace = true
 annw-mod-local = { path = "../../../crates/local" }
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std"] }
 reqwest = { version = "=0.12.8", default-features = false, features = ["blocking", "rustls-tls"] }

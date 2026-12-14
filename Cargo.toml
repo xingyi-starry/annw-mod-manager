@@ -1,8 +1,6 @@
 [workspace]
 members = [
-  "crates/core",
   "crates/local",
-  "crates/cli",
   "apps/desktop/src-tauri",
 ]
 resolver = "2"
@@ -13,6 +11,9 @@ edition = "2021"
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/xingyi-starry/annw-mod-manager"
+
+[workspace.dependencies]
+annw-mod-core = { git = "https://github.com/xingyi-starry/annw-mod-schema", rev = "b94de7026d163bbcef1f2f42a4fb2427e0b2ba9e" }
 
 [profile.release]
 lto = "thin"

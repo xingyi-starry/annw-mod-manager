@@ -51,4 +51,4 @@ $env:ANNW_REGISTRY_PUBLIC_KEY = Get-Content -Raw ..\annw-mod-meta\trust\annw-reg
 pnpm build:desktop
 ```
 
-先推送管理器源码并发布元数据 workflow 所固定的 CLI tag（当前为 `v0.1.0`），再运行元数据发布。签名发布完成后，使用客户端全新缓存验证浏览、下载和安装链路。尚未配置正式公钥与 Secrets 的本地构建不能视为正式线上可用版本。
+元数据 workflow 在 `annw-mod-meta` 构建自己的 CLI，CLI 与客户端都引用独立的 `annw-mod-schema`，不需要先发布桌面客户端或创建客户端 tag；更新核心固定提交时同时核对工具链与 Schema。签名发布完成后，使用客户端全新缓存验证浏览、下载和安装链路。尚未配置正式公钥与 Secrets 的本地构建不能视为正式线上可用版本。

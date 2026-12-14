@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-annw-mod-core = { path = "../core" }
+annw-mod-core.workspace = true
 cap-std = "=3.4.4"
 fs2 = "0.4"
 hex = "0.4"

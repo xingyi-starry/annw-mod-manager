@@ -20,14 +20,11 @@
 
 ```text
 apps/desktop/       Tauri 2 + React + TypeScript 客户端
-crates/core/        元数据、验包、解析器、索引及下载来源规则
 crates/local/       Steam 发现、本地状态、下载缓存及文件事务
-crates/cli/         annw-mod-tool 作者与维护者 CLI
-docs/               架构、安全、发布及镜像规范
-prompts/            与特定 AI 产品无关的维护者提示
+docs/               客户端架构、安全与发布说明
 ```
 
-公共元数据位于独立的 [`annw-mod-meta`](https://github.com/xingyi-starry/annw-mod-meta) 仓库，不包含大体积二进制。
+共用 Rust 核心位于独立的 [`annw-mod-schema`](https://github.com/xingyi-starry/annw-mod-schema)，以固定 Git 提交引用。CLI、元数据、作者/维护者开发文档和配套 Skills 位于 [`annw-mod-meta`](https://github.com/xingyi-starry/annw-mod-meta)，不包含大体积二进制。
 
 ## 开发
 
@@ -78,7 +75,7 @@ pnpm lint
 - 所有部署先验包、备份，再事务式提交；不主动检测游戏进程，文件占用等错误会导致失败和回滚。
 - 游戏或运行时版本不兼容只警告，不阻止安装；风险必须清楚显示在操作计划中。
 
-详见 [架构](docs/architecture.md)、[元数据](docs/metadata.md)、[安全模型](docs/security.md) 和 [镜像规范](docs/mirroring.md)。
+详见 [架构](docs/architecture.md)、[元数据](https://github.com/xingyi-starry/annw-mod-meta/blob/main/docs/metadata.md)、[安全模型](docs/security.md) 和 [镜像规范](https://github.com/xingyi-starry/annw-mod-meta/blob/main/docs/mirroring.md)。
 
 ## 许可
 
