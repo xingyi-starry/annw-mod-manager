@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "annw-mod-local"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "annw-mod-core",
  "cap-fs-ext",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "annw-mod-manager"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "annw-mod-core",
  "annw-mod-local",
