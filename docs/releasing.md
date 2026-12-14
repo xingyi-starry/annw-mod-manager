@@ -19,6 +19,8 @@ pnpm build:desktop
 
 首版不声称拥有 Authenticode 代码签名证书；Windows SmartScreen 提示不能通过运行不受信脚本或关闭防护来规避。以后取得证书后可加入签名和证书轮换流程。
 
+版本 tag 已存在但需要修复构建流程时，可在 main 上手动运行 `Release Windows client`，将 `tag` 填为该版本的现有 tag。工作流检出该 tag 的源码并核对版本，不需要移动 tag。
+
 ## 正式目录信任根
 
 在首次发布可连接 `annw-mod-meta` 的客户端前：

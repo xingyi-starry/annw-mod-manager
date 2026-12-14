@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -12,9 +18,12 @@ jobs:
   nsis:
     runs-on: windows-latest
     env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       ANNW_REGISTRY_PUBLIC_KEY: ${{ vars.ANNW_REGISTRY_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
       - name: Validate release versions
         id: version
         shell: pwsh
@@ -22,7 +31,7 @@ jobs:
           $frontend = Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json
           $tauri = Get-Content -Raw apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json
           $workspace = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version\s*=\s*"([^"]+)"\s*$').Groups[1].Value
-          if ($frontend.version -ne $workspace -or $tauri.version -ne $workspace -or $env:GITHUB_REF_NAME -ne "v$workspace") {
+          if ($frontend.version -ne $workspace -or $tauri.version -ne $workspace -or $env:RELEASE_TAG -ne "v$workspace") {
             throw 'Release tag, frontend, Tauri and Rust workspace versions must match.'
           }
           "version=$workspace" >> $env:GITHUB_OUTPUT
@@ -44,7 +53,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: cargo test --locked --workspace
       - run: pnpm --dir apps/desktop test
-      - run: pnpm --dir apps/desktop tauri build -- --bundles nsis
+      - run: pnpm build:desktop
       - name: Verify embedded public key and write installer checksum
         shell: pwsh
         run: |
@@ -52,13 +61,16 @@ jobs:
           if ($key.Count -ne 1) { throw 'Expected one minisign public key line.' }
           $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target/release/annw-mod-manager.exe'))
           if (-not $binary.Contains($key[0].Trim())) { throw 'Production registry public key is missing from the client.' }
-          $installer = 'target/release/bundle/nsis/ANNW Mod Manager_${{ steps.version.outputs.version }}_x64-setup.exe'
+          $builtInstaller = 'target/release/bundle/nsis/ANNW Mod Manager_${{ steps.version.outputs.version }}_x64-setup.exe'
+          $installer = 'target/release/bundle/nsis/ANNW-Mod-Manager_${{ steps.version.outputs.version }}_x64-setup.exe'
+          Copy-Item -LiteralPath $builtInstaller -Destination $installer
           $hash = Get-FileHash -LiteralPath $installer -Algorithm SHA256
           "$($hash.Hash.ToLowerInvariant())  $(Split-Path -Leaf $installer)" |
             Set-Content -LiteralPath 'target/release/bundle/nsis/SHA256SUMS.txt' -Encoding ascii
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
           files: |
-            target/release/bundle/nsis/ANNW Mod Manager_${{ steps.version.outputs.version }}_x64-setup.exe
+            target/release/bundle/nsis/ANNW-Mod-Manager_${{ steps.version.outputs.version }}_x64-setup.exe
             target/release/bundle/nsis/SHA256SUMS.txt
