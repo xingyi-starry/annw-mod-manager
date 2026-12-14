@@ -1,0 +1,14 @@
+{
+  "name": "annw-mod-manager-workspace",
+  "private": true,
+  "packageManager": "pnpm@9.14.2",
+  "scripts": {
+    "dev": "pnpm --dir apps/desktop tauri dev",
+    "build": "pnpm --dir apps/desktop build",
+    "build:desktop": "pnpm --dir apps/desktop tauri build",
+    "test": "cargo test --workspace && pnpm --dir apps/desktop test",
+    "test:rust": "pwsh -NoProfile -File scripts/cargo-quiet-ui.ps1 test --workspace",
+    "lint": "cargo clippy --workspace --all-targets -- -D warnings && pnpm --dir apps/desktop lint",
+    "format": "cargo fmt --all && pnpm --dir apps/desktop format"
+  }
+}

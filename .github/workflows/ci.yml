@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.14.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - run: cargo fmt --all -- --check
+      - run: pwsh -NoProfile -File scripts/cargo-quiet-ui.ps1 clippy --locked --workspace --all-targets -- -D warnings
+      - run: pwsh -NoProfile -File scripts/cargo-quiet-ui.ps1 test --locked --workspace
+      - run: pnpm --dir apps/desktop test
+      - run: pnpm --dir apps/desktop build

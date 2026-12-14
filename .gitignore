@@ -1,0 +1,17 @@
+/target/
+/node_modules/
+**/dist/
+**/dist-ssr/
+apps/desktop/src-tauri/gen/
+.env
+.env.*
+!.env.example
+/.secrets/
+*.key
+*.sec
+*.private
+*.pfx
+*.p12
+/.artifacts/
+*.log
+.DS_Store

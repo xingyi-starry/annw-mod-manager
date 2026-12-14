@@ -1,0 +1,33 @@
+[package]
+name = "annw-mod-local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+annw-mod-core = { path = "../core" }
+cap-std = "=3.4.4"
+fs2 = "0.4"
+hex = "0.4"
+reqwest = { version = "=0.12.8", default-features = false, features = ["blocking", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "=3.12.0"
+thiserror = "2"
+time = { version = "=0.3.36", features = ["formatting", "serde"] }
+url = { version = "=2.5.2", features = ["serde"] }
+zip = { version = "=2.2.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+cap-fs-ext = "=3.4.4"
+libc = "0.2"
+
+[dev-dependencies]
+filetime = "0.2"
