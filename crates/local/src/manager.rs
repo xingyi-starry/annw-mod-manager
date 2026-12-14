@@ -4,7 +4,7 @@ use crate::artifact::{
 use crate::discovery::manually_validate_game_root;
 use crate::error::{IoResultExt, LocalError, Result};
 use crate::ledger::{
-    adopt_manual_installation, check_mod_health, check_runtime_health, FileOwnership, InstalledMod,
+    adopt_manual_installation, check_mod_health, check_runtime_health, InstalledMod,
     InstalledRuntime, ModHealth, RegisteredVersion, RuntimeHealth,
 };
 pub use crate::package::PackageKind;
@@ -771,7 +771,6 @@ impl LocalManager {
                             manifest_sha256: manifest.manifest_sha256.clone(),
                             archive_sha256: manifest.artifact.sha256.to_string(),
                             expected_files,
-                            ownership: FileOwnership::Owned,
                             installed_at: time::OffsetDateTime::now_utc(),
                             exclusive_directories: normalized_exclusives(manifest)?,
                         },
@@ -796,7 +795,8 @@ impl LocalManager {
             // Return the plan to the UI rather than throwing here. `install` enforces
             // this conflict gate immediately before the first mutation.
         }
-        let compatibility_warnings = validate_final_requirements(&state_after, &requirements)?;
+        let compatibility_warnings =
+            validate_final_requirements(&state_after, &requirements, false)?;
         let requirements_after = requirements;
         Ok(BuiltPlan {
             requirements_before,
@@ -909,7 +909,8 @@ impl LocalManager {
             &self.store.instance_dir(&self.instance_key(game_root)),
             &removed,
         ));
-        let compatibility_warnings = validate_final_requirements(&state_after, &requirements)?;
+        let compatibility_warnings =
+            validate_final_requirements(&state_after, &requirements, true)?;
         let requirements_after = requirements;
         Ok(BuiltPlan {
             requirements_before,
@@ -934,6 +935,59 @@ impl LocalManager {
     pub fn plan_uninstall_runtime(&self, game_root: &Path) -> Result<DeploymentPlan> {
         let state = self.state(game_root)?;
         Ok(self.build_uninstall_runtime_plan(game_root, state)?.public)
+    }
+
+    /// Register only a unique, complete signed runtime file set, without touching game files.
+    pub fn adopt_runtime(
+        &self,
+        game_root: &Path,
+        candidates: &[(RuntimeManifest, String)],
+    ) -> Result<Option<InstalledRuntime>> {
+        manually_validate_game_root(game_root)?;
+        let key = self.instance_key(game_root);
+        let _lock = GameChangeLock::acquire(&self.store, &key)?;
+        let mut state = self.state(game_root)?;
+        if state.runtime.is_some() {
+            return Ok(state.runtime);
+        }
+        let root = GameRootDir::open(game_root)?;
+        let mut matches = Vec::new();
+        for (manifest, hash) in candidates {
+            let package = PackageManifest::from_runtime(manifest, hash.clone())?;
+            let mut complete = !package.files.is_empty();
+            for file in &package.files {
+                let Some(handle) = root.open_optional(&file.install_path)? else {
+                    complete = false;
+                    break;
+                };
+                let actual = crate::secure::hash_open_file(&handle)?;
+                if actual.sha256 != file.sha256 || actual.size != file.size {
+                    complete = false;
+                    break;
+                }
+            }
+            if complete {
+                matches.push(InstalledRuntime {
+                    runtime_id: package.package_id,
+                    version: package.version,
+                    manifest_sha256: hash.clone(),
+                    archive_sha256: manifest.artifact.sha256.to_string(),
+                    expected_files: package
+                        .files
+                        .into_iter()
+                        .map(|file| (file.install_path.clone(), file))
+                        .collect(),
+                    installed_at: time::OffsetDateTime::now_utc(),
+                });
+            }
+        }
+        if matches.len() != 1 {
+            return Ok(None);
+        }
+        let runtime = matches.remove(0);
+        state.runtime = Some(runtime.clone());
+        self.store.save_instance(&key, &state)?;
+        Ok(Some(runtime))
     }
 
     pub fn uninstall_runtime(&self, game_root: &Path) -> Result<DeploymentReceipt> {
@@ -979,7 +1033,8 @@ impl LocalManager {
                 &mut retired_backups,
             )?;
         }
-        let compatibility_warnings = validate_final_requirements(&state_after, &requirements)?;
+        let compatibility_warnings =
+            validate_final_requirements(&state_after, &requirements, true)?;
         let requirements_after = requirements;
         Ok(BuiltPlan {
             requirements_before,
@@ -1456,7 +1511,7 @@ impl LocalManager {
         state
             .installed_mods
             .insert(mod_id.into(), installed.clone());
-        let _advisory_warnings = validate_final_requirements(&state, &requirements)?;
+        let _advisory_warnings = validate_final_requirements(&state, &requirements, true)?;
         let result = (|| -> Result<()> {
             write_json(&self.requirements_path(&key), &requirements)?;
             self.store.save_instance(&key, &state)
@@ -1521,6 +1576,7 @@ impl LocalManager {
 fn validate_final_requirements(
     state: &InstanceState,
     requirements: &RequirementsFile,
+    allow_missing_runtime: bool,
 ) -> Result<Vec<String>> {
     let mut compatibility_warnings = Vec::new();
     for (id, manifest) in &requirements.mods {
@@ -1532,9 +1588,6 @@ fn validate_final_requirements(
         for dependency in &manifest.dependencies {
             dependency.validate()?;
             let Some(target) = requirements.mods.get(&dependency.mod_id) else {
-                if dependency.optional {
-                    continue;
-                }
                 return Err(LocalError::Dependency(format!(
                     "{id} requires {} {}",
                     dependency.mod_id, dependency.version_range
@@ -1567,9 +1620,17 @@ fn validate_final_requirements(
                     ))
                 })?;
             let Some(runtime) = &state.runtime else {
-                return Err(LocalError::Dependency(format!(
+                // Inspection/adoption and removal must work after runtime removal.
+                // Installing a mod still requires selecting its runtime first.
+                if !allow_missing_runtime {
+                    return Err(LocalError::Dependency(format!(
+                        "{id} requires BepInEx {requirement}, but no runtime is selected"
+                    )));
+                }
+                compatibility_warnings.push(format!(
                     "{id} requires BepInEx {requirement}, but no runtime is selected"
-                )));
+                ));
+                continue;
             };
             let version = runtime
                 .version

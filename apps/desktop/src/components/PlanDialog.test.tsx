@@ -45,9 +45,7 @@ describe("transaction failures", () => {
         />
       </I18nProvider>,
     );
-    await user.click(
-      screen.getByRole("button", { name: "Confirm installation" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Install" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Integrity verification failed",
     );
@@ -63,13 +61,11 @@ describe("transaction failures", () => {
   it("never reports a returned rollback result as a successful transaction", async () => {
     const user = userEvent.setup();
     const onDone = vi.fn();
-    const execute = vi
-      .fn()
-      .mockResolvedValue({
-        operationId: "failed",
-        status: "rolled-back",
-        message: "Files restored after deployment failure",
-      });
+    const execute = vi.fn().mockResolvedValue({
+      operationId: "failed",
+      status: "rolled-back",
+      message: "Files restored after deployment failure",
+    });
     render(
       <I18nProvider>
         <PlanDialog
@@ -80,9 +76,7 @@ describe("transaction failures", () => {
         />
       </I18nProvider>,
     );
-    await user.click(
-      screen.getByRole("button", { name: "Confirm installation" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Install" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Files restored after deployment failure",
     );

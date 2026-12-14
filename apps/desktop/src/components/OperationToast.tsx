@@ -51,7 +51,9 @@ export function OperationToast({
         </span>
         <div>
           <strong>{integrity ? t("signatureFailure") : statusText}</strong>
-          <small>{operation.message ?? operation.phase}</small>
+          {(operation.status === "failed" ||
+            operation.status === "rolled-back") &&
+            operation.message && <small>{operation.message}</small>}
           {integrity && <small>{t("signatureFailureHint")}</small>}
         </div>
         <button

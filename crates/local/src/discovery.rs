@@ -1,5 +1,5 @@
 use crate::error::{LocalError, Result};
-use crate::secure::{hash_open_file, AccessIntent, GameRootDir};
+use crate::secure::{hash_open_file, GameRootDir};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -282,10 +282,7 @@ fn validate_game_candidate(
         "AnnW_Data/Managed/Assembly-CSharp.dll",
         "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll",
     ] {
-        let Some(file) = root
-            .target(relative, false)?
-            .open_existing(AccessIntent::Read)?
-        else {
+        let Some(file) = root.open_optional(relative)? else {
             return Ok(None);
         };
         if relative.ends_with("Assembly-CSharp.dll") {

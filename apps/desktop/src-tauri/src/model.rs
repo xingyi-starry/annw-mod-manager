@@ -4,7 +4,7 @@ use annw_mod_core::{
     RuntimeVersion,
 };
 use annw_mod_local::{
-    DeploymentPlan, FileHealth, FileOwnership, GameCandidate as LocalGameCandidate,
+    DeploymentPlan, FileHealth, GameCandidate as LocalGameCandidate,
     InstalledMod as LocalInstalledMod, LocalManager, ModHealth,
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub enum GameSource {
 #[serde(rename_all = "camelCase")]
 pub struct BepInExStatusDto {
     pub installed: bool,
+    pub managed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +97,6 @@ pub struct ModVersionDto {
     pub published_at: String,
     pub files: Vec<ModFileDto>,
     pub dependencies: Vec<ModDependencyDto>,
-    pub optional_dependencies: Vec<ModDependencyDto>,
     pub conflicts: Vec<ModDependencyDto>,
     pub game_versions: Vec<String>,
     pub bep_in_ex_versions: Vec<String>,
@@ -130,18 +130,10 @@ pub struct InstalledModDto {
     pub id: String,
     pub name: String,
     pub version: String,
-    pub source: InstalledSource,
     pub health: Health,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_version: Option<String>,
     pub path: String,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum InstalledSource {
-    Manager,
-    Adopted,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,12 +157,28 @@ pub struct SettingsDto {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct InstallRequestDto {
+    pub mod_id: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalStateDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game: Option<GameContextDto>,
+    pub installed: Vec<InstalledModDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct BootstrapDataDto {
     pub candidates: Vec<GameCandidateDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub game: Option<GameContextDto>,
     pub registry: RegistryStatusDto,
     pub mods: Vec<RemoteModDto>,
+    pub runtime_versions: Vec<String>,
     pub installed: Vec<InstalledModDto>,
     pub settings: SettingsDto,
 }
@@ -198,6 +206,8 @@ pub enum CompatibilityCode {
     BepinexVersion,
     AssemblyMismatch,
     DependencyConflict,
+    RuntimeRequirement,
+    RuntimeRemoved,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -300,6 +310,7 @@ pub struct OperationResultDto {
 #[serde(rename_all = "camelCase")]
 pub struct RefreshRegistryDto {
     pub mods: Vec<RemoteModDto>,
+    pub runtime_versions: Vec<String>,
     pub registry: RegistryStatusDto,
 }
 
@@ -338,6 +349,7 @@ pub fn game_context(
             .map(|health| health.is_healthy())
             .unwrap_or(false)
     });
+    let managed = runtime.is_some();
     let runtime_version = runtime
         .map(|runtime| runtime.version)
         .or_else(|| candidate.bepinex.version.clone());
@@ -348,6 +360,7 @@ pub fn game_context(
         assembly_sha256: candidate.assembly_sha256.clone(),
         bep_in_ex: BepInExStatusDto {
             installed: candidate.bepinex.installed,
+            managed,
             version: runtime_version,
             architecture: candidate
                 .bepinex
@@ -448,18 +461,7 @@ fn remote_version(snapshot: &TrustedSnapshot, manifest: &ModManifest) -> ModVers
                 size: file.size,
             })
             .collect(),
-        dependencies: manifest
-            .dependencies
-            .iter()
-            .filter(|dependency| !dependency.optional)
-            .map(dependency)
-            .collect(),
-        optional_dependencies: manifest
-            .dependencies
-            .iter()
-            .filter(|dependency| dependency.optional)
-            .map(dependency)
-            .collect(),
+        dependencies: manifest.dependencies.iter().map(dependency).collect(),
         conflicts: manifest
             .conflicts
             .iter()
@@ -505,7 +507,21 @@ pub fn installed_mods(
     let mut result = Vec::with_capacity(state.installed_mods.len());
     for installed in state.installed_mods.values() {
         let health = manager.mod_health(game_root, &installed.mod_id)?;
-        result.push(installed_mod(snapshot, installed, health));
+        let mut dto = installed_mod(snapshot, installed, health);
+        // Presentation metadata is retained by the receipt's exact manifest digest.
+        // It is never used as an unsigned source for install planning.
+        if let Some(manifest) =
+            crate::registry::retained_manifest_json(manager.store(), &installed.manifest_sha256)
+                .and_then(|json| serde_json::from_str::<ModManifest>(&json).ok())
+                .filter(|manifest| {
+                    manifest.id().as_str() == installed.mod_id
+                        && manifest.version().to_string() == installed.version
+                        && manifest.validate().is_ok()
+                })
+        {
+            dto.name = manifest.mod_metadata.name;
+        }
+        result.push(dto);
     }
     Ok(result)
 }
@@ -527,10 +543,6 @@ fn installed_mod(
         id: installed.mod_id.clone(),
         name,
         version: installed.version.clone(),
-        source: match installed.ownership {
-            FileOwnership::Owned => InstalledSource::Manager,
-            FileOwnership::Adopted => InstalledSource::Adopted,
-        },
         health: health_level(&health),
         latest_version,
         path: installed_path(installed),
@@ -612,7 +624,8 @@ fn installed_path(installed: &LocalInstalledMod) -> String {
 #[derive(Clone, Copy)]
 pub struct InstallPlanContext<'a> {
     /// Trusted resolver root, never the display DTO received from a WebView.
-    pub selected_manifest: &'a ModManifest,
+    pub selected_id: &'a str,
+    pub selected_version: &'a str,
     pub candidate: &'a LocalGameCandidate,
     pub installed: &'a annw_mod_local::InstanceState,
     pub actual_game_version: Option<&'a str>,
@@ -626,7 +639,8 @@ pub fn install_plan_dto(
     context: InstallPlanContext<'_>,
 ) -> InstallPlanDto {
     let InstallPlanContext {
-        selected_manifest,
+        selected_id,
+        selected_version,
         candidate,
         installed,
         actual_game_version,
@@ -660,13 +674,20 @@ pub fn install_plan_dto(
             },
         );
     }
-    let warnings = compatibility_warnings(
+    let mut warnings = compatibility_warnings(
         &installs,
         runtime.map(|(_, m)| m),
         candidate,
         installed,
         actual_game_version,
     );
+    if !deployment.compatibility_warnings.is_empty() {
+        warnings.push(CompatibilityWarningDto {
+            level: CompatibilityLevel::Warning,
+            code: CompatibilityCode::RuntimeRequirement,
+            message: String::new(),
+        });
+    }
     let conflicts = deployment
         .conflicts
         .iter()
@@ -693,8 +714,8 @@ pub fn install_plan_dto(
         .collect();
     InstallPlanDto {
         operation_id,
-        mod_id: selected_manifest.id().to_string(),
-        version: selected_manifest.version().to_string(),
+        mod_id: selected_id.to_string(),
+        version: selected_version.to_string(),
         downloads,
         target_paths: deployment_paths(deployment),
         warnings,
@@ -708,12 +729,27 @@ pub fn uninstall_plan_dto(
     version: String,
     deployment: &DeploymentPlan,
 ) -> UninstallPlanDto {
+    let mut warnings = Vec::new();
+    if mod_id != "bepinex" && !deployment.compatibility_warnings.is_empty() {
+        warnings.push(CompatibilityWarningDto {
+            level: CompatibilityLevel::Warning,
+            code: CompatibilityCode::RuntimeRequirement,
+            message: String::new(),
+        });
+    }
+    if mod_id == "bepinex" {
+        warnings.push(CompatibilityWarningDto {
+            level: CompatibilityLevel::Warning,
+            code: CompatibilityCode::RuntimeRemoved,
+            message: String::new(),
+        });
+    }
     UninstallPlanDto {
         operation_id,
         mod_id,
         version,
         target_paths: deployment_paths(deployment),
-        warnings: Vec::new(),
+        warnings,
     }
 }
 

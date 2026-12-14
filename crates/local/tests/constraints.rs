@@ -79,7 +79,7 @@ fn history_is_bound_to_the_exact_upgrade_and_overwrite_action() {
 }
 
 #[test]
-fn required_dependency_and_selected_optional_range_are_enforced() {
+fn required_dependencies_are_enforced_and_optional_declarations_are_rejected() {
     let fixture = fixture();
     let temp = tempfile::tempdir().unwrap();
     let (dependency_manifest, dependency_zip) = make_mod_archive(
@@ -110,17 +110,18 @@ fn required_dependency_and_selected_optional_range_are_enforced() {
         .unwrap_err();
     assert!(matches!(&error, LocalError::Dependency(_)));
     root.dependencies[0].optional = true;
+    assert!(root.validate().is_err());
+    root.dependencies[0].optional = false;
     let dependency_package = prepare_mod(&fixture, &dependency_manifest, &dependency_zip);
     let package = prepare_mod(&fixture, &root, &root_zip);
-    let error = fixture
+    assert!(fixture
         .manager
         .install(
             &fixture.game,
             &[dependency_package, package],
-            DeploymentOptions::default(),
+            DeploymentOptions::default()
         )
-        .unwrap_err();
-    assert!(matches!(&error, LocalError::Dependency(_)));
+        .is_err());
     assert!(!fixture.game.join("BepInEx/plugins/required.dll").exists());
     assert!(fixture
         .manager
@@ -148,9 +149,75 @@ fn required_dependency_and_selected_optional_range_are_enforced() {
         .instance_dir(&key)
         .join("requirements.json");
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+    assert!(saved["mods"]["example.required"]["dependencies"][0]
+        .get("optional")
+        .is_none());
+}
+
+#[test]
+fn batch_upgrade_changes_dependent_and_dependency_in_one_transaction() {
+    let fixture = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        let (library, library_zip) = make_mod_archive(
+            temp.path(),
+            "example.library",
+            version,
+            &[(
+                "library.dll",
+                "BepInEx/plugins/library.dll",
+                version.as_bytes(),
+            )],
+            Vec::new(),
+            &fixture.assembly_sha256,
+        );
+        let (mut consumer, consumer_zip) = make_mod_archive(
+            temp.path(),
+            "example.consumer",
+            version,
+            &[(
+                "consumer.dll",
+                "BepInEx/plugins/consumer.dll",
+                version.as_bytes(),
+            )],
+            Vec::new(),
+            &fixture.assembly_sha256,
+        );
+        consumer.dependencies = vec![ModDependency {
+            mod_id: "example.library".parse().unwrap(),
+            version: format!("={version}").parse().unwrap(),
+            optional: false,
+        }];
+        if version == "2.0.0" {
+            let library_only = prepare_mod(&fixture, &library, &library_zip);
+            assert!(fixture
+                .manager
+                .install(&fixture.game, &[library_only], DeploymentOptions::default())
+                .is_err());
+            assert_eq!(
+                fs::read(fixture.game.join("BepInEx/plugins/library.dll")).unwrap(),
+                b"1.0.0"
+            );
+        }
+        let library = prepare_mod(&fixture, &library, &library_zip);
+        let consumer = prepare_mod(&fixture, &consumer, &consumer_zip);
+        let receipt = fixture
+            .manager
+            .install(
+                &fixture.game,
+                &[consumer, library],
+                DeploymentOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(receipt.installed_mods.len(), 2);
+    }
     assert_eq!(
-        saved["mods"]["example.required"]["dependencies"][0]["optional"],
-        false
+        fs::read(fixture.game.join("BepInEx/plugins/library.dll")).unwrap(),
+        b"2.0.0"
+    );
+    assert_eq!(
+        fs::read(fixture.game.join("BepInEx/plugins/consumer.dll")).unwrap(),
+        b"2.0.0"
     );
 }
 

@@ -1,5 +1,6 @@
-import type { RemoteMod } from "../api";
+import type { InstalledMod, RemoteMod } from "../api";
 import { formatBytes } from "../api";
+import { availableAction, defaultVersion } from "../actions";
 import { useI18n } from "../i18n";
 import { Icon } from "./Icon";
 
@@ -11,14 +12,36 @@ const colors: Record<string, string> = {
 export function ModCard({
   mod,
   onOpen,
+  installed,
+  checked,
+  busy,
+  canInstall,
+  onToggle,
+  onInstall,
 }: {
   mod: RemoteMod;
   onOpen: () => void;
+  installed?: InstalledMod;
+  checked: boolean;
+  busy: boolean;
+  canInstall: boolean;
+  onToggle: () => void;
+  onInstall: (modId: string, version: string) => void;
 }) {
   const { t, language } = useI18n();
-  const latest = mod.versions[0];
+  const latest = defaultVersion(mod);
+  const action = availableAction(mod, installed);
+  if (!latest) return null;
   return (
-    <article className="mod-card">
+    <article className={`mod-card ${checked ? "selected" : ""}`}>
+      <input
+        className="mod-select"
+        type="checkbox"
+        aria-label={t("selectMod", { name: mod.name })}
+        checked={checked}
+        disabled={busy || !canInstall || !action}
+        onChange={onToggle}
+      />
       <button
         className="mod-card-main"
         onClick={onOpen}
@@ -60,6 +83,22 @@ export function ModCard({
           {t("details")}
           <Icon name="arrow" size={15} />
         </button>
+        {action ? (
+          <button
+            className="button primary compact"
+            disabled={busy || !canInstall}
+            aria-label={t(
+              action.kind === "update" ? "updateMod" : "installMod",
+              { name: mod.name },
+            )}
+            onClick={() => onInstall(mod.id, action.version)}
+          >
+            <Icon name="download" size={15} />
+            {t(action.kind)}
+          </button>
+        ) : (
+          <span className="status-badge complete">{t("installed")}</span>
+        )}
       </div>
     </article>
   );

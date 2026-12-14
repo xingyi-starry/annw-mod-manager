@@ -28,7 +28,7 @@ pub struct PendingInstall {
     pub assembly_sha256: String,
     pub generation: u64,
     pub update: bool,
-    pub installation: InstallationPlan,
+    pub installation: Option<InstallationPlan>,
     pub runtime: Option<annw_mod_core::RuntimeManifest>,
     pub runtime_manifest_sha256: Option<String>,
     pub manifest_hashes: BTreeMap<String, String>,
@@ -42,6 +42,7 @@ pub struct PendingUninstall {
     pub assembly_sha256: String,
     pub generation: u64,
     pub mod_id: String,
+    pub runtime: bool,
     pub version: String,
     pub deployment: DeploymentPlan,
 }
@@ -76,6 +77,11 @@ pub struct AppStateInner {
 impl AppState {
     pub fn initialize() -> CommandResult<Self> {
         let store = LocalStore::bootstrap_default()?;
+        // Migrate the former automatically persisted default. Runtime routing only
+        // distinguishes an empty override from a configured mirror.
+        if store.settings()?.api_host.as_deref() == Some(crate::registry::DEFAULT_API_HOST) {
+            store.update_settings(|settings| settings.api_host = None)?;
+        }
         let selected_root = read_session(store.paths().root.join("session.json"))?
             .last_selected_root
             .filter(|root| root.is_dir());

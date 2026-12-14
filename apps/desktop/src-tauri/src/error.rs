@@ -63,7 +63,7 @@ impl From<CoreError> for CommandError {
             ErrorKind::MissingMod => "mod-not-found",
             ErrorKind::MissingVersion => "version-not-found",
             ErrorKind::MissingDependency
-            | ErrorKind::OptionalDependencyMissing
+            | ErrorKind::InvalidDependency
             | ErrorKind::DependencyConflict
             | ErrorKind::DependencyCycle
             | ErrorKind::ResolutionImpossible => "dependency-resolution-failed",

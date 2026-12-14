@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AppUpdate, Settings as SettingsModel } from "../api";
 import {
   checkAppUpdates,
+  chooseGameDirectory,
   clearCache,
   formatBytes,
   isTauriRuntime,
@@ -26,18 +27,24 @@ export function Settings({
   const [draft, setDraft] = useState(settings);
   const [root, setRoot] = useState(() => displayPath(gameRoot ?? ""));
   const [selectingRoot, setSelectingRoot] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const saveQueue = useRef(Promise.resolve());
+  const latestDraft = useRef(settings);
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<AppUpdate>();
   const [clearing, setClearing] = useState(false);
   const [cacheMessage, setCacheMessage] = useState("");
   const [error, setError] = useState<unknown>();
-  useEffect(() => setDraft(settings), [settings]);
+  useEffect(() => {
+    latestDraft.current = {
+      ...latestDraft.current,
+      cacheBytes: settings.cacheBytes,
+      cachePath: settings.cachePath,
+    };
+    setDraft(latestDraft.current);
+  }, [settings.cacheBytes, settings.cachePath]);
   useEffect(() => setRoot(displayPath(gameRoot ?? "")), [gameRoot]);
-  async function chooseGameRoot() {
-    const next = root.trim();
-    if (!next) return;
+  async function chooseGameRoot(next = root.trim()) {
+    if (!next || displayPath(next) === displayPath(gameRoot ?? "")) return;
     setSelectingRoot(true);
     setError(undefined);
     try {
@@ -48,18 +55,25 @@ export function Settings({
       setSelectingRoot(false);
     }
   }
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    setSaving(true);
+  function save(change: Partial<SettingsModel>) {
+    const next = { ...latestDraft.current, ...change };
+    latestDraft.current = next;
+    setDraft(next);
     setError(undefined);
-    setSaved(false);
+    saveQueue.current = saveQueue.current
+      .then(() => onSave(next))
+      .catch(setError);
+  }
+  async function browseDirectory() {
+    setError(undefined);
     try {
-      await onSave(draft);
-      setSaved(true);
+      const path = await chooseGameDirectory();
+      if (path) {
+        setRoot(displayPath(path));
+        await chooseGameRoot(path);
+      }
     } catch (cause) {
       setError(cause);
-    } finally {
-      setSaving(false);
     }
   }
   async function check() {
@@ -108,7 +122,7 @@ export function Settings({
           <h1>{t("settings")}</h1>
         </div>
       </div>
-      <form className="settings-form" onSubmit={save}>
+      <div className="settings-form">
         <section className="settings-section">
           <div className="settings-section-heading">
             <div className="settings-section-icon">
@@ -126,6 +140,7 @@ export function Settings({
                 value={root}
                 placeholder={t("manualPath")}
                 onChange={(event) => setRoot(event.target.value)}
+                onBlur={() => void chooseGameRoot()}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
                     event.preventDefault();
@@ -136,11 +151,12 @@ export function Settings({
               <button
                 className="button secondary compact"
                 type="button"
-                disabled={selectingRoot || !root.trim()}
-                onClick={() => void chooseGameRoot()}
+                disabled={selectingRoot}
+                aria-label={t("chooseDirectory")}
+                title={t("chooseDirectory")}
+                onClick={() => void browseDirectory()}
               >
                 <Icon name="folder" />
-                {selectingRoot ? t("working") : t("applyGameRoot")}
               </button>
             </div>
           </div>
@@ -166,7 +182,7 @@ export function Settings({
                 role="radio"
                 aria-checked={draft.language === item}
                 className={`language-option ${draft.language === item ? "selected" : ""}`}
-                onClick={() => setDraft({ ...draft, language: item })}
+                onClick={() => save({ language: item })}
               >
                 <span>{item === "en" ? "EN" : "中"}</span>
                 {t(item === "en" ? "english" : "chinese")}
@@ -189,6 +205,13 @@ export function Settings({
             <input
               id="api-host"
               type="url"
+              onBlur={(event) => {
+                const apiHost = event.target.value.trim().replace(/\/+$/, "");
+                if (apiHost !== latestDraft.current.apiHost) save({ apiHost });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
               value={draft.apiHost}
               placeholder={t("apiHostPlaceholder")}
               onChange={(event) =>
@@ -211,9 +234,7 @@ export function Settings({
               role="switch"
               aria-checked={draft.checkAppUpdates}
               aria-label={t("appUpdates")}
-              onClick={() =>
-                setDraft({ ...draft, checkAppUpdates: !draft.checkAppUpdates })
-              }
+              onClick={() => save({ checkAppUpdates: !draft.checkAppUpdates })}
             >
               <span />
             </button>
@@ -290,21 +311,7 @@ export function Settings({
           )}
         </section>
         {error ? <ErrorAlert error={error} /> : null}
-        <div className="settings-save-row">
-          <span className="save-status" role="status">
-            {saved && (
-              <>
-                <Icon name="check" />
-                {t("settingsSaved")}
-              </>
-            )}
-          </span>
-          <button className="button primary" type="submit" disabled={saving}>
-            {saving ? <span className="spinner" /> : <Icon name="check" />}
-            {saving ? t("saving") : t("saveSettings")}
-          </button>
-        </div>
-      </form>
+      </div>
     </>
   );
 }

@@ -5,8 +5,8 @@
     system-ui,
     -apple-system,
     sans-serif;
-  color: #1c2825;
-  background: #f5f7f6;
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   --bg: #f5f7f6;
   --surface: #fff;
@@ -537,7 +537,8 @@ button {
   display: flex;
   gap: 7px;
 }
-.input-action input {
+.input-action input,
+.input-action select {
   flex: 1;
   min-width: 0;
   background: var(--surface-soft);
@@ -980,6 +981,26 @@ select {
 .status-badge.danger {
   background: var(--danger-soft);
   color: var(--danger);
+}
+.runtime-controls {
+  margin-top: 16px;
+}
+.runtime-controls label {
+  display: block;
+  font-size: 11px;
+  margin-bottom: 7px;
+  color: var(--muted);
+}
+.runtime-panel > p {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 10px 0 0;
+}
+.runtime-controls .input-action {
+  flex-wrap: wrap;
+}
+.runtime-controls select {
+  min-width: 120px;
 }
 .runtime-metadata {
   display: grid;
@@ -1696,4 +1717,61 @@ select {
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--muted);
+}
+
+/* Selection stays independent of the card's details link. */
+.mod-card {
+  position: relative;
+}
+.mod-card.selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}
+.mod-select {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+}
+.mod-card-main {
+  padding-right: 34px;
+}
+.mod-card-footer {
+  flex-wrap: wrap;
+}
+.mod-card-footer .button.quiet {
+  margin-left: auto;
+}
+.selection-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 0 0 18px;
+}
+.selection-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.selection-all input,
+.installed-select {
+  accent-color: var(--primary);
+  width: 16px;
+  height: 16px;
+}
+.selection-bar .button {
+  margin-left: auto;
+}
+.operation-warnings {
+  margin-bottom: 18px;
+}
+.operation-warnings p {
+  font-size: 12px;
 }

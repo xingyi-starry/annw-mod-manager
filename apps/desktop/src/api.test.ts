@@ -7,6 +7,25 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 describe("runtime boundary", () => {
+  it("sends a complete batch to Rust and refreshes local state through its read-only command", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const { planInstallMany, refreshLocalState } = await import("./api");
+    window.__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ installed: [] });
+    const selections = [
+      { modId: "a", version: "2.0.0" },
+      { modId: "b", version: "2.0.0" },
+    ];
+    await planInstallMany(selections);
+    expect(invoke).toHaveBeenLastCalledWith("plan_install_many", {
+      selections,
+    });
+    await refreshLocalState();
+    expect(invoke).toHaveBeenLastCalledWith("refresh_local_state", {});
+  });
+
   it("uses browser fixtures only outside Tauri", async () => {
     const plan = await planInstall("annw-rebalanced", "1.5.0");
     expect(plan.version).toBe("1.5.0");

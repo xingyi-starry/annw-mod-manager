@@ -187,3 +187,156 @@ fn runtime_install_upgrade_uninstall_is_independent_from_mods() {
         .runtime
         .is_none());
 }
+
+#[test]
+fn runtime_adoption_requires_unique_complete_bytes_and_preserves_unknown_files() {
+    let fixture = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let (manifest, archive) =
+        runtime_archive(temp.path(), "5.4.23.5", false, &fixture.assembly_sha256);
+    let hash = sha_bytes(&serde_json::to_vec(&manifest).unwrap());
+    let candidates = vec![(manifest.clone(), hash)];
+    assert!(fixture
+        .manager
+        .adopt_runtime(&fixture.game, &candidates)
+        .unwrap()
+        .is_none());
+    assert!(!fixture.game.join("BepInEx").exists());
+
+    // Simulate manual extraction, with no runtime receipt.
+    let mut zip = zip::ZipArchive::new(File::open(archive).unwrap()).unwrap();
+    for file in &manifest.files {
+        let target = fixture.game.join(&file.install_path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::io::copy(
+            &mut zip.by_name(&file.archive_path).unwrap(),
+            &mut File::create(target).unwrap(),
+        )
+        .unwrap();
+    }
+    fs::write(fixture.game.join("BepInEx/core/BepInEx.dll"), b"modified").unwrap();
+    assert!(fixture
+        .manager
+        .adopt_runtime(&fixture.game, &candidates)
+        .unwrap()
+        .is_none());
+    fs::write(
+        fixture.game.join("BepInEx/core/BepInEx.dll"),
+        b"bepinex core",
+    )
+    .unwrap();
+    assert!(fixture
+        .manager
+        .adopt_runtime(
+            &fixture.game,
+            &[candidates[0].clone(), candidates[0].clone()]
+        )
+        .unwrap()
+        .is_none());
+    fs::write(fixture.game.join("BepInEx/core/unknown.dll"), b"unknown").unwrap();
+    fs::create_dir_all(fixture.game.join("BepInEx/config")).unwrap();
+    fs::write(fixture.game.join("BepInEx/config/user.cfg"), b"settings").unwrap();
+    let adopted = fixture
+        .manager
+        .adopt_runtime(&fixture.game, &candidates)
+        .unwrap()
+        .unwrap();
+    assert_eq!(adopted.version, "5.4.23.5");
+    assert_eq!(
+        fs::read(fixture.game.join("winhttp.dll")).unwrap(),
+        b"doorstop winhttp"
+    );
+    fixture.manager.uninstall_runtime(&fixture.game).unwrap();
+    assert!(!fixture.game.join("winhttp.dll").exists());
+    assert_eq!(
+        fs::read(fixture.game.join("BepInEx/core/unknown.dll")).unwrap(),
+        b"unknown"
+    );
+    assert_eq!(
+        fs::read(fixture.game.join("BepInEx/config/user.cfg")).unwrap(),
+        b"settings"
+    );
+}
+
+#[test]
+fn runtime_can_be_removed_repaired_and_mods_uninstalled_without_it() {
+    let fixture = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, archive) =
+        runtime_archive(temp.path(), "5.4.23.5", false, &fixture.assembly_sha256);
+    let runtime_package = prepare_runtime(&fixture, &runtime, &archive);
+    fixture
+        .manager
+        .install(
+            &fixture.game,
+            &[runtime_package],
+            DeploymentOptions::default(),
+        )
+        .unwrap();
+    for id in ["example.one", "example.two"] {
+        let path = format!("BepInEx/plugins/{id}.dll");
+        let (mut manifest, archive) = make_mod_archive(
+            temp.path(),
+            id,
+            "1.0.0",
+            &[("plugin.dll", &path, b"plugin")],
+            Vec::new(),
+            &fixture.assembly_sha256,
+        );
+        manifest.runtime = Some(annw_mod_core::RuntimeRequirement {
+            bepinex_version: ">=5.4.0".parse().unwrap(),
+        });
+        let package = prepare_mod(&fixture, &manifest, &archive);
+        fixture
+            .manager
+            .install(&fixture.game, &[package], DeploymentOptions::default())
+            .unwrap();
+    }
+    let plan = fixture
+        .manager
+        .plan_uninstall_runtime(&fixture.game)
+        .unwrap();
+    assert!(!plan.compatibility_warnings.is_empty());
+    fixture.manager.uninstall_runtime(&fixture.game).unwrap();
+    assert!(fixture
+        .game
+        .join("BepInEx/plugins/example.one.dll")
+        .is_file());
+    fixture
+        .manager
+        .uninstall(&fixture.game, "example.one")
+        .unwrap();
+    let runtime_package = prepare_runtime(&fixture, &runtime, &archive);
+    fixture
+        .manager
+        .install(
+            &fixture.game,
+            &[runtime_package],
+            DeploymentOptions::default(),
+        )
+        .unwrap();
+    assert!(fixture
+        .manager
+        .runtime_health(&fixture.game)
+        .unwrap()
+        .is_healthy());
+    fs::remove_file(fixture.game.join("BepInEx/core/BepInEx.dll")).unwrap();
+    let runtime_package = prepare_runtime(&fixture, &runtime, &archive);
+    fixture
+        .manager
+        .install(
+            &fixture.game,
+            &[runtime_package],
+            DeploymentOptions::default(),
+        )
+        .unwrap();
+    assert!(fixture
+        .manager
+        .runtime_health(&fixture.game)
+        .unwrap()
+        .is_healthy());
+    assert!(fixture
+        .game
+        .join("BepInEx/plugins/example.two.dll")
+        .is_file());
+}

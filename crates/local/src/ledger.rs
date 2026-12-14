@@ -7,17 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileOwnership {
-    /// The manager installed these bytes and may remove or replace them transactionally.
-    Owned,
-    /// Existing files were identified but intentionally left untouched.
-    Adopted,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct InstalledMod {
     pub mod_id: String,
     pub version: String,
@@ -25,10 +15,42 @@ pub struct InstalledMod {
     pub archive_sha256: String,
     /// install path -> expected bytes. The complete set is required for adoption and health.
     pub expected_files: BTreeMap<String, ExpectedFile>,
-    pub ownership: FileOwnership,
     pub installed_at: time::OffsetDateTime,
     #[serde(default)]
     pub exclusive_directories: Vec<String>,
+}
+
+// Older receipts contain an installation-source label. Consume it only at the
+// storage boundary; it is not part of current state or deployment decisions.
+impl<'de> Deserialize<'de> for InstalledMod {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Record {
+            mod_id: String,
+            version: String,
+            manifest_sha256: String,
+            archive_sha256: String,
+            expected_files: BTreeMap<String, ExpectedFile>,
+            installed_at: time::OffsetDateTime,
+            #[serde(default)]
+            exclusive_directories: Vec<String>,
+            #[serde(default, rename = "ownership")]
+            _legacy_source: Option<serde::de::IgnoredAny>,
+        }
+        let record = Record::deserialize(deserializer)?;
+        Ok(Self {
+            mod_id: record.mod_id,
+            version: record.version,
+            manifest_sha256: record.manifest_sha256,
+            archive_sha256: record.archive_sha256,
+            expected_files: record.expected_files,
+            installed_at: record.installed_at,
+            exclusive_directories: record.exclusive_directories,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,8 +187,7 @@ pub fn adopt_manual_installation(
         }
         let mut all_match = true;
         for file in &package.files {
-            let target = root.target(&file.install_path, false)?;
-            let Some(file_handle) = target.open_existing(crate::secure::AccessIntent::Read)? else {
+            let Some(file_handle) = root.open_optional(&file.install_path)? else {
                 all_match = false;
                 saw_partial = true;
                 break;
@@ -218,7 +239,6 @@ pub fn adopt_manual_installation(
         manifest_sha256: selected.manifest_sha256.clone(),
         archive_sha256: selected.manifest.artifact.sha256.to_string(),
         expected_files,
-        ownership: FileOwnership::Adopted,
         installed_at: time::OffsetDateTime::now_utc(),
         exclusive_directories: selected.manifest.exclusive_directories.clone(),
     })

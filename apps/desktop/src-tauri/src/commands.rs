@@ -6,7 +6,7 @@ use crate::state::{
 };
 use crate::update::{self, AppUpdateDto};
 use annw_mod_core::{
-    resolve_install_plan, InstallationPlan, ModManifest, PackageVersion, ResolverContext,
+    resolve_install_plans, InstallationPlan, ModManifest, PackageVersion, ResolverContext,
     RuntimeManifest, RuntimeVersion,
 };
 use annw_mod_local::{
@@ -29,6 +29,23 @@ where
 }
 
 #[tauri::command]
+pub async fn choose_game_directory(app: AppHandle) -> CommandResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    blocking(move || {
+        app.dialog()
+            .file()
+            .blocking_pick_folder()
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .map_err(|error| CommandError::new("invalid-path", error.to_string()))
+            })
+            .transpose()
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn discover_games(state: State<'_, AppState>) -> CommandResult<Vec<GameCandidateDto>> {
     let state = state.inner().clone();
     blocking(move || discover_games_inner(&state)).await
@@ -38,34 +55,26 @@ pub async fn discover_games(state: State<'_, AppState>) -> CommandResult<Vec<Gam
 pub async fn select_game_root(
     root: String,
     state: State<'_, AppState>,
-    app: AppHandle,
 ) -> CommandResult<BootstrapDataDto> {
     let state = state.inner().clone();
-    blocking(move || bootstrap_inner(&state, &app, Some(PathBuf::from(root)))).await
+    blocking(move || bootstrap_inner(&state, Some(PathBuf::from(root)))).await
 }
 
 #[tauri::command]
-pub async fn bootstrap(
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> CommandResult<BootstrapDataDto> {
+pub async fn bootstrap(state: State<'_, AppState>) -> CommandResult<BootstrapDataDto> {
     let state = state.inner().clone();
-    blocking(move || bootstrap_inner(&state, &app, None)).await
+    blocking(move || bootstrap_inner(&state, None)).await
 }
 
 #[tauri::command]
 pub async fn refresh_registry(state: State<'_, AppState>) -> CommandResult<RefreshRegistryDto> {
     let state = state.inner().clone();
     blocking(move || {
-        let _work = state
-            .inner
-            .work_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let host = registry::effective_api_host(&state.inner.store.settings()?);
         match registry::refresh(&state) {
             Ok(snapshot) => Ok(RefreshRegistryDto {
                 mods: remote_mods(&snapshot),
+                runtime_versions: runtime_versions(Some(&snapshot)),
                 registry: registry::online_status(&host, &snapshot),
             }),
             Err(error) => {
@@ -76,10 +85,12 @@ pub async fn refresh_registry(state: State<'_, AppState>) -> CommandResult<Refre
                     Ok(RefreshRegistryDto {
                         registry: registry::cached_status(&snapshot, &error),
                         mods: remote_mods(&snapshot),
+                        runtime_versions: runtime_versions(Some(&snapshot)),
                     })
                 } else {
                     Ok(RefreshRegistryDto {
                         mods: Vec::new(),
+                        runtime_versions: Vec::new(),
                         registry: registry::failed_status(&error),
                     })
                 }
@@ -100,6 +111,45 @@ pub async fn plan_install(
 }
 
 #[tauri::command]
+pub async fn plan_install_many(
+    selections: Vec<InstallRequestDto>,
+    state: State<'_, AppState>,
+) -> CommandResult<InstallPlanDto> {
+    let state = state.inner().clone();
+    blocking(move || plan_install_many_inner(&state, &selections)).await
+}
+
+#[tauri::command]
+pub async fn refresh_local_state(state: State<'_, AppState>) -> CommandResult<LocalStateDto> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let _work = state
+            .inner
+            .work_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(root) = state.selected_root() else {
+            return Ok(LocalStateDto {
+                game: None,
+                installed: Vec::new(),
+            });
+        };
+        let candidate = manually_validate_game_root(&root)?;
+        adopt_matching_manual(&state, &root)?;
+        let snapshot = state.snapshot();
+        Ok(LocalStateDto {
+            game: Some(game_context(
+                &state.inner.manager,
+                &candidate,
+                snapshot.as_ref(),
+            )),
+            installed: installed_mods(&state.inner.manager, &root, snapshot.as_ref())?,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn install_mod(
     plan: InstallPlanDto,
     backup_conflicts: bool,
@@ -111,12 +161,27 @@ pub async fn install_mod(
 }
 
 #[tauri::command]
+pub async fn plan_runtime_install(
+    version: String,
+    state: State<'_, AppState>,
+) -> CommandResult<InstallPlanDto> {
+    let state = state.inner().clone();
+    blocking(move || plan_runtime_install_inner(&state, &version)).await
+}
+
+#[tauri::command]
+pub async fn plan_runtime_uninstall(state: State<'_, AppState>) -> CommandResult<UninstallPlanDto> {
+    let state = state.inner().clone();
+    blocking(move || plan_uninstall_inner(&state, "bepinex", true)).await
+}
+
+#[tauri::command]
 pub async fn plan_uninstall(
     mod_id: String,
     state: State<'_, AppState>,
 ) -> CommandResult<UninstallPlanDto> {
     let state = state.inner().clone();
-    blocking(move || plan_uninstall_inner(&state, &mod_id)).await
+    blocking(move || plan_uninstall_inner(&state, &mod_id, false)).await
 }
 
 #[tauri::command]
@@ -179,7 +244,6 @@ fn discover_games_inner(state: &AppState) -> CommandResult<Vec<GameCandidateDto>
 
 fn bootstrap_inner(
     state: &AppState,
-    _app: &AppHandle,
     requested_root: Option<PathBuf>,
 ) -> CommandResult<BootstrapDataDto> {
     let _work = state
@@ -193,23 +257,32 @@ fn bootstrap_inner(
         state.save_selected_root(Some(root))?;
     }
 
-    // Cache is loaded and signature/hash verified before launch refresh. Network
-    // failure below retains this snapshot and marks its source explicitly offline.
-    let cache_error = match registry::load_cached_snapshot(state) {
-        Ok(Some(snapshot)) => {
-            state.replace_snapshot(snapshot);
-            None
+    // Startup and directory changes are strictly local. Online refresh is a separate command.
+    let cache_error = if state.snapshot().is_none() {
+        match registry::load_cached_snapshot(state) {
+            Ok(Some(snapshot)) => {
+                state.replace_snapshot(snapshot);
+                None
+            }
+            Ok(None) => None,
+            Err(error) => Some(error),
         }
-        Ok(None) => None,
-        Err(error) => Some(error),
+    } else {
+        None
     };
-    let host = registry::effective_api_host(&state.inner.store.settings()?);
-    let registry_status = match registry::refresh(state) {
-        Ok(snapshot) => registry::online_status(&host, &snapshot),
-        Err(error) => match state.snapshot() {
-            Some(snapshot) => registry::cached_status(&snapshot, &error),
-            None => registry::failed_status(cache_error.as_ref().unwrap_or(&error)),
+    let registry_status = match state.snapshot() {
+        Some(snapshot) => RegistryStatusDto {
+            state: RegistryState::Ready,
+            source: "cache".into(),
+            refreshed_at: Some(snapshot.verified_at),
+            error: None,
         },
+        None => registry::failed_status(&cache_error.unwrap_or_else(|| {
+            CommandError::new(
+                "registry-unavailable",
+                "No verified metadata is cached yet.",
+            )
+        })),
     };
     let snapshot = state.snapshot();
     let report = SteamDiscovery::default().discover();
@@ -248,11 +321,13 @@ fn bootstrap_inner(
                 .find(|candidate| candidate.game_root == root)
         })
     });
+    if let Some(candidate) = &game_candidate_local {
+        adopt_matching_manual(state, &candidate.game_root)?;
+    }
     let game = game_candidate_local
         .as_ref()
         .map(|candidate| game_context(&state.inner.manager, candidate, snapshot.as_ref()));
     let installed = if let Some(candidate) = &game_candidate_local {
-        adopt_matching_manual(state, &candidate.game_root)?;
         installed_mods(
             &state.inner.manager,
             &candidate.game_root,
@@ -266,6 +341,7 @@ fn bootstrap_inner(
         game,
         registry: registry_status,
         mods: snapshot.as_ref().map(remote_mods).unwrap_or_default(),
+        runtime_versions: runtime_versions(snapshot.as_ref()),
         installed,
         settings: settings_dto(state)?,
     })
@@ -275,6 +351,19 @@ fn plan_install_inner(
     state: &AppState,
     mod_id: &str,
     version: &str,
+) -> CommandResult<InstallPlanDto> {
+    plan_install_many_inner(
+        state,
+        &[InstallRequestDto {
+            mod_id: mod_id.into(),
+            version: version.into(),
+        }],
+    )
+}
+
+fn plan_install_many_inner(
+    state: &AppState,
+    selections: &[InstallRequestDto],
 ) -> CommandResult<InstallPlanDto> {
     let _work = state
         .inner
@@ -289,13 +378,28 @@ fn plan_install_inner(
             "No verified registry snapshot is available; refresh metadata first.",
         )
     })?;
-    let version = version.parse::<PackageVersion>()?;
+    let mut requests = BTreeMap::new();
+    for selection in selections {
+        let id = selection.mod_id.parse::<annw_mod_core::ModId>()?;
+        if requests
+            .insert(id, selection.version.parse::<PackageVersion>()?)
+            .is_some()
+        {
+            return Err(CommandError::new(
+                "invalid-selection",
+                "Each mod may be selected only once.",
+            ));
+        }
+    }
+    let (selected_id, version) = requests
+        .first_key_value()
+        .ok_or_else(|| CommandError::new("invalid-selection", "Select at least one mod."))?;
+    let mod_id = selected_id.as_str();
     let local_state = state.inner.manager.state(&root)?;
-    let installed = installed_resolver_manifests(&snapshot, &local_state, mod_id)?;
-    let installation = resolve_install_plan(
+    let installed = installed_resolver_manifests(&snapshot, &local_state, &requests)?;
+    let installation = resolve_install_plans(
         &ResolverContext::new(&snapshot.index, &snapshot.manifests).with_installed(installed),
-        mod_id,
-        Some(&version),
+        &requests,
     )?;
     let runtime = select_runtime(&installation, &snapshot, &local_state, &candidate)?;
     let operation_id = next_operation_id(if local_state.installed_mods.contains_key(mod_id) {
@@ -325,7 +429,8 @@ fn plan_install_inner(
             .map(|selected| ("bepinex", &selected.manifest)),
         &deployment,
         InstallPlanContext {
-            selected_manifest: installation_root_manifest(&installation)?,
+            selected_id: mod_id,
+            selected_version: &version.to_string(),
             candidate: &candidate,
             installed: &local_state,
             actual_game_version: actual_game_version.as_deref(),
@@ -337,7 +442,7 @@ fn plan_install_inner(
         assembly_sha256: candidate.assembly_sha256,
         generation: snapshot.index.generation,
         update: local_state.installed_mods.contains_key(mod_id),
-        installation,
+        installation: Some(installation),
         runtime: runtime.map(|selected| selected.manifest),
         runtime_manifest_sha256: runtime_hash,
         manifest_hashes,
@@ -396,17 +501,38 @@ fn install_mod_inner(
     let current_game_version = current_snapshot
         .as_ref()
         .and_then(|snapshot| display_game_version(&candidate.assembly_sha256, Some(snapshot)));
-    let selected_manifest = installation_root_manifest(&pending.installation)?;
+    let selected_manifest = pending
+        .installation
+        .as_ref()
+        .map(installation_root_manifest)
+        .transpose()?;
+    let selected_id = selected_manifest
+        .map(|m| m.id().to_string())
+        .unwrap_or_else(|| "bepinex".into());
+    let selected_version = selected_manifest
+        .map(|m| m.version().to_string())
+        .or_else(|| {
+            pending
+                .runtime
+                .as_ref()
+                .map(|m| m.runtime.version.to_string())
+        })
+        .ok_or_else(|| CommandError::integrity("pending install has no package"))?;
     let expected = install_plan_dto(
         received.operation_id.clone(),
-        &pending.installation.installs,
+        &pending
+            .installation
+            .as_ref()
+            .map(|p| p.installs.clone())
+            .unwrap_or_default(),
         pending
             .runtime
             .as_ref()
             .map(|manifest| ("bepinex", manifest)),
         &pending.deployment,
         InstallPlanContext {
-            selected_manifest,
+            selected_id: &selected_id,
+            selected_version: &selected_version,
             candidate: &candidate,
             installed: &local_state,
             actual_game_version: current_game_version.as_deref(),
@@ -484,7 +610,7 @@ fn install_mod_inner(
                 .remove(&received.operation_id);
             let message = format!(
                 "Installed {} exact package(s) in transaction {}.",
-                receipt.installed_mods.len(),
+                receipt.installed_mods.len() + usize::from(receipt.runtime_version.is_some()),
                 receipt.transaction_id
             );
             emit_simple(
@@ -524,7 +650,11 @@ fn install_mod_inner(
     }
 }
 
-fn plan_uninstall_inner(state: &AppState, mod_id: &str) -> CommandResult<UninstallPlanDto> {
+fn plan_uninstall_inner(
+    state: &AppState,
+    mod_id: &str,
+    runtime: bool,
+) -> CommandResult<UninstallPlanDto> {
     let _work = state
         .inner
         .work_lock
@@ -533,11 +663,26 @@ fn plan_uninstall_inner(state: &AppState, mod_id: &str) -> CommandResult<Uninsta
     let root = selected_game_root(state)?;
     let candidate = manually_validate_game_root(&root)?;
     let local_state = state.inner.manager.state(&root)?;
-    let installed = local_state.installed_mods.get(mod_id).ok_or_else(|| {
-        CommandError::new("not-installed", format!("Mod {mod_id} is not installed."))
-    })?;
-    let version = installed.version.clone();
-    let deployment = state.inner.manager.plan_uninstall(&root, mod_id)?;
+    let (version, deployment) = if runtime {
+        let installed = local_state.runtime.as_ref().ok_or_else(|| {
+            CommandError::new(
+                "runtime-not-managed",
+                "No managed BepInEx runtime is installed.",
+            )
+        })?;
+        (
+            installed.version.clone(),
+            state.inner.manager.plan_uninstall_runtime(&root)?,
+        )
+    } else {
+        let installed = local_state.installed_mods.get(mod_id).ok_or_else(|| {
+            CommandError::new("not-installed", format!("Mod {mod_id} is not installed."))
+        })?;
+        (
+            installed.version.clone(),
+            state.inner.manager.plan_uninstall(&root, mod_id)?,
+        )
+    };
     let operation_id = next_operation_id("uninstall");
     let dto = uninstall_plan_dto(
         operation_id.clone(),
@@ -562,6 +707,7 @@ fn plan_uninstall_inner(state: &AppState, mod_id: &str) -> CommandResult<Uninsta
                 assembly_sha256: candidate.assembly_sha256,
                 generation,
                 mod_id: mod_id.to_string(),
+                runtime,
                 version,
                 deployment,
             })),
@@ -614,7 +760,11 @@ fn uninstall_mod_inner(
             "Uninstall plan does not exactly match the trusted pending plan; create a new plan.",
         ));
     }
-    let current = state.inner.manager.plan_uninstall(&root, &pending.mod_id)?;
+    let current = if pending.runtime {
+        state.inner.manager.plan_uninstall_runtime(&root)?
+    } else {
+        state.inner.manager.plan_uninstall(&root, &pending.mod_id)?
+    };
     if !canonical_equal(&pending.deployment, &current) {
         return Err(CommandError::new(
             "stale-plan",
@@ -630,7 +780,12 @@ fn uninstall_mod_inner(
         "Backing up receipt-owned files and applying the reviewed uninstall transaction.",
         None,
     );
-    match state.inner.manager.uninstall(&root, &pending.mod_id) {
+    let result = if pending.runtime {
+        state.inner.manager.uninstall_runtime(&root)
+    } else {
+        state.inner.manager.uninstall(&root, &pending.mod_id)
+    };
+    match result {
         Ok(receipt) => {
             state
                 .inner
@@ -720,6 +875,14 @@ fn adopt_matching_manual(state: &AppState, root: &Path) -> CommandResult<()> {
     let Some(snapshot) = state.snapshot() else {
         return Ok(());
     };
+    let mut runtimes = Vec::new();
+    if let Some(versions) = snapshot.runtimes.get("bepinex") {
+        for manifest in versions.values() {
+            let hash = runtime_manifest_hash(&snapshot, &manifest.runtime.version)?;
+            runtimes.push((manifest.clone(), hash));
+        }
+    }
+    state.inner.manager.adopt_runtime(root, &runtimes)?;
     let existing = state.inner.manager.state(root)?.installed_mods;
     for (id, versions) in &snapshot.manifests {
         if existing.contains_key(id.as_str()) {
@@ -767,11 +930,6 @@ fn update_settings_inner(state: &AppState, incoming: SettingsDto) -> CommandResu
         .work_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _refresh = state
-        .inner
-        .refresh_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !matches!(incoming.language.as_str(), "en" | "zh") {
         return Err(CommandError::new(
             "invalid-settings",
@@ -780,23 +938,13 @@ fn update_settings_inner(state: &AppState, incoming: SettingsDto) -> CommandResu
     }
     let host = incoming.api_host.trim().trim_end_matches('/').to_string();
     let previous_host = registry::effective_api_host(&state.inner.store.settings()?);
-    let host = if host.is_empty() {
-        registry::DEFAULT_API_HOST.to_string()
-    } else {
-        host
-    };
     let saved = state.inner.store.update_settings(|settings| {
-        settings.api_host = Some(host.clone());
+        settings.api_host = (!host.is_empty()).then(|| host.clone());
         settings.language = Some(incoming.language.clone());
         settings.check_app_updates = incoming.check_app_updates;
     })?;
     if registry::effective_api_host(&saved) != previous_host {
         state.invalidate_pending();
-        *state
-            .inner
-            .snapshot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
     settings_dto(state)
 }
@@ -860,6 +1008,112 @@ struct SelectedRuntime {
     manifest_sha256: String,
 }
 
+fn runtime_versions(snapshot: Option<&crate::state::TrustedSnapshot>) -> Vec<String> {
+    let mut versions = snapshot
+        .and_then(|s| s.runtimes.get("bepinex"))
+        .into_iter()
+        .flat_map(|versions| versions.values())
+        .map(|m| m.runtime.version.clone())
+        .collect::<Vec<_>>();
+    versions.sort_by(|a, b| b.cmp(a));
+    versions.into_iter().map(|v| v.to_string()).collect()
+}
+
+fn runtime_manifest_hash(
+    snapshot: &crate::state::TrustedSnapshot,
+    version: &RuntimeVersion,
+) -> CommandResult<String> {
+    snapshot
+        .index
+        .runtimes
+        .get("bepinex")
+        .and_then(|entries| entries.iter().find(|entry| &entry.version == version))
+        .map(|entry| entry.manifest_sha256.to_string())
+        .ok_or_else(|| CommandError::integrity("runtime manifest has no signed index reference"))
+}
+
+fn state_runtime_healthy(state: &InstanceState, root: &Path) -> bool {
+    state.runtime.as_ref().is_some_and(|runtime| {
+        annw_mod_local::ledger::check_runtime_health(root, runtime).is_healthy()
+    })
+}
+
+fn plan_runtime_install_inner(state: &AppState, version: &str) -> CommandResult<InstallPlanDto> {
+    let _work = state
+        .inner
+        .work_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let root = selected_game_root(state)?;
+    let candidate = manually_validate_game_root(&root)?;
+    let snapshot = state.snapshot().ok_or_else(|| {
+        CommandError::new(
+            "runtime-registry-not-ready",
+            "Refresh the signed registry before selecting BepInEx.",
+        )
+    })?;
+    let version = version.parse::<RuntimeVersion>()?;
+    let manifest = snapshot
+        .runtimes
+        .get("bepinex")
+        .and_then(|versions| versions.values().find(|m| m.runtime.version == version))
+        .cloned()
+        .ok_or_else(|| {
+            CommandError::new(
+                "runtime-version-not-found",
+                "Selected BepInEx version is absent from the signed registry.",
+            )
+        })?;
+    let hash = runtime_manifest_hash(&snapshot, &version)?;
+    let local_state = state.inner.manager.state(&root)?;
+    let (prepared, _) = state.inner.manager.download_runtime(
+        &manifest,
+        hash.clone(),
+        &PackageLimits::default(),
+        &HttpArtifactFetcher::default(),
+        |_| {},
+    )?;
+    let deployment =
+        state
+            .inner
+            .manager
+            .plan_install(&root, &[prepared], &DeploymentOptions::default())?;
+    let operation_id = next_operation_id("runtime-install");
+    let expected = install_plan_dto(
+        operation_id.clone(),
+        &[],
+        Some(("bepinex", &manifest)),
+        &deployment,
+        InstallPlanContext {
+            selected_id: "bepinex",
+            selected_version: &version.to_string(),
+            candidate: &candidate,
+            installed: &local_state,
+            actual_game_version: display_game_version(&candidate.assembly_sha256, Some(&snapshot))
+                .as_deref(),
+        },
+    );
+    let pending = PendingInstall {
+        instance_key: state.inner.store.instance_key(&root).as_str().to_string(),
+        root,
+        assembly_sha256: candidate.assembly_sha256,
+        generation: snapshot.index.generation,
+        update: local_state.runtime.is_some(),
+        installation: None,
+        runtime: Some(manifest),
+        runtime_manifest_sha256: Some(hash),
+        manifest_hashes: BTreeMap::new(),
+        deployment,
+    };
+    state
+        .inner
+        .pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(operation_id, PendingPlan::Install(Box::new(pending)));
+    Ok(expected)
+}
+
 fn installation_root_manifest(installation: &InstallationPlan) -> CommandResult<&ModManifest> {
     installation
         .installs
@@ -890,9 +1144,11 @@ fn select_runtime(
         .runtime
         .as_ref()
         .and_then(|runtime| runtime.version.parse::<RuntimeVersion>().ok());
-    if installed_version
-        .as_ref()
-        .is_some_and(|version| requirements.iter().all(|range| range.matches(version)))
+    if candidate.bepinex.complete
+        && state_runtime_healthy(local_state, &candidate.game_root)
+        && installed_version
+            .as_ref()
+            .is_some_and(|version| requirements.iter().all(|range| range.matches(version)))
     {
         return Ok(None);
     }
@@ -955,14 +1211,17 @@ fn select_runtime(
 fn installed_resolver_manifests(
     snapshot: &crate::state::TrustedSnapshot,
     local_state: &InstanceState,
-    upgrade_target: &str,
+    upgrade_targets: &BTreeMap<annw_mod_core::ModId, PackageVersion>,
 ) -> CommandResult<Vec<ModManifest>> {
     let mut installed_manifests = Vec::new();
     for installed in local_state.installed_mods.values() {
-        // The requested root is replaceable even when its exact requested version
-        // equals the ledger version. Every other installed package remains fixed,
+        // Every explicitly selected version is replaceable, including reinstalls.
+        // All other installed packages remain fixed,
         // contributing dependency ranges and conflicts in both directions.
-        if installed.mod_id == upgrade_target {
+        if upgrade_targets
+            .keys()
+            .any(|id| id.as_str() == installed.mod_id)
+        {
             continue;
         }
         let id = installed.mod_id.parse::<annw_mod_core::ModId>()?;
@@ -1111,7 +1370,7 @@ fn prepare_pending_install(
             )?,
         );
     }
-    for install in &pending.installation.installs {
+    for install in pending.installation.iter().flat_map(|p| &p.installs) {
         if install.already_installed {
             continue;
         }
@@ -1183,7 +1442,7 @@ fn emit_simple(
 fn settings_dto(state: &AppState) -> CommandResult<SettingsDto> {
     let settings = state.inner.store.settings()?;
     Ok(SettingsDto {
-        api_host: registry::effective_api_host(&settings),
+        api_host: settings.api_host.unwrap_or_default(),
         language: settings.language.unwrap_or_else(|| "en".into()),
         check_app_updates: settings.check_app_updates,
         cache_bytes: directory_size(&state.inner.store.paths().artifacts)?,
@@ -1251,6 +1510,23 @@ fn clear_download_cache_inner(root: &Path, freed: &mut u64) -> CommandResult<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_override_is_empty_by_default_and_clearing_it_persists_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::initialize_for_test(temp.path()).unwrap();
+        let mut dto = settings_dto(&state).unwrap();
+        assert!(dto.api_host.is_empty());
+        dto.api_host = "https://mirror.example.test/base/".into();
+        let mut dto = update_settings_inner(&state, dto).unwrap();
+        assert_eq!(dto.api_host, "https://mirror.example.test/base");
+        dto.api_host = "   ".into();
+        assert!(update_settings_inner(&state, dto)
+            .unwrap()
+            .api_host
+            .is_empty());
+        assert!(state.inner.store.settings().unwrap().api_host.is_none());
+    }
 
     #[test]
     fn first_bootstrap_selects_and_persists_discovered_game() {

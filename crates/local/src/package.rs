@@ -34,17 +34,26 @@ pub struct ExpectedFile {
 pub struct VersionedRule {
     pub mod_id: String,
     pub version_range: String,
-    #[serde(default)]
+    // Read legacy receipts, but never write a conditional dependency.
+    #[serde(default, skip_serializing)]
     pub optional: bool,
 }
 
 impl VersionedRule {
     pub(crate) fn validate(&self) -> Result<()> {
-        self.mod_id
-            .parse::<annw_mod_core::ModId>()
-            .map_err(|error| LocalError::Core(error.to_string()))?;
-        self.version_range
-            .parse::<annw_mod_core::VersionRange>()
+        let dependency = annw_mod_core::ModDependency {
+            mod_id: self
+                .mod_id
+                .parse()
+                .map_err(|error: annw_mod_core::CoreError| LocalError::Core(error.to_string()))?,
+            version: self
+                .version_range
+                .parse()
+                .map_err(|error: annw_mod_core::CoreError| LocalError::Core(error.to_string()))?,
+            optional: self.optional,
+        };
+        dependency
+            .validate()
             .map_err(|error| LocalError::Core(error.to_string()))?;
         Ok(())
     }

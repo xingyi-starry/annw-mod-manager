@@ -25,8 +25,8 @@ pub use discovery::{
 };
 pub use error::{LocalError, Result};
 pub use ledger::{
-    adopt_manual_installation, FileHealth, FileOwnership, InstalledMod, InstalledRuntime,
-    ModHealth, RegisteredVersion, RuntimeHealth,
+    adopt_manual_installation, FileHealth, InstalledMod, InstalledRuntime, ModHealth,
+    RegisteredVersion, RuntimeHealth,
 };
 pub use manager::{
     DeploymentImpact, DeploymentOptions, DeploymentPlan, DeploymentReceipt, ImpactKind,

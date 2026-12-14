@@ -21,7 +21,7 @@ const MAX_SIGNATURE_SIZE: u64 = 64 * 1024;
 const MAX_MANIFEST_SIZE: u64 = 4 * 1024 * 1024;
 const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CachedManifestDocument {
     schema_version: u32,
@@ -171,6 +171,17 @@ pub fn refresh(state: &AppState) -> CommandResult<TrustedSnapshot> {
                 "Registry returned not-modified but no verified local snapshot exists.",
             )
         })?;
+        let _work = state
+            .inner
+            .work_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if effective_api_host(&state.inner.store.settings()?) != host {
+            return Err(CommandError::new(
+                "settings-changed",
+                "Mirror changed during metadata refresh.",
+            ));
+        }
         let mut snapshot = cached.snapshot;
         snapshot.verified_at = chrono::Utc::now().to_rfc3339();
         state.replace_snapshot(snapshot.clone());
@@ -190,6 +201,7 @@ pub fn refresh(state: &AppState) -> CommandResult<TrustedSnapshot> {
         .map_err(|_| CommandError::signature("registry signature is not valid UTF-8"))?;
 
     let (snapshot, document) = fetch_complete_snapshot(&fetched.index, &transport)?;
+    retain_manifest_bytes(state, &document)?;
     let cache_path = manifest_cache_path(state, fetched.index.generation);
     write_json_atomic(&cache_path, &document)?;
     let verified_at_time = time::OffsetDateTime::now_utc();
@@ -202,6 +214,17 @@ pub fn refresh(state: &AppState) -> CommandResult<TrustedSnapshot> {
         generation: fetched.index.generation,
         verified_at: verified_at_time,
     };
+    let _work = state
+        .inner
+        .work_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if effective_api_host(&state.inner.store.settings()?) != host {
+        return Err(CommandError::new(
+            "settings-changed",
+            "Mirror changed during metadata refresh.",
+        ));
+    }
     // This is the commit point. If it fails, the previous current.json remains
     // authoritative and the new manifest document is only an unreferenced orphan.
     state.inner.store.save_verified_metadata(&metadata)?;
@@ -325,7 +348,8 @@ fn load_verified_cache(
             "cached manifest document schema/generation mismatch",
         ));
     }
-    let snapshot = verify_cached_manifests(&index, document)?;
+    let snapshot = verify_cached_manifests(&index, document.clone())?;
+    retain_manifest_bytes(state, &document)?;
     if snapshot.manifests.len() != index.mods.len()
         || snapshot.runtimes.len() != index.runtimes.len()
         || snapshot.manifests.iter().any(|(id, versions)| {
@@ -420,6 +444,42 @@ fn verify_cached_manifests(
         manifests,
         runtimes,
     })
+}
+
+pub(crate) fn retained_manifest_json(
+    store: &annw_mod_local::LocalStore,
+    digest: &str,
+) -> Option<String> {
+    let hash = digest.parse::<Hash256>().ok()?;
+    let bytes = fs::read(
+        store
+            .paths()
+            .metadata
+            .join("manifests-by-sha256")
+            .join(format!("{hash}.json")),
+    )
+    .ok()?;
+    let json: String = serde_json::from_slice(&bytes).ok()?;
+    (Hash256::digest(json.as_bytes()) == hash).then_some(json)
+}
+
+// Exact immutable documents survive registry generations and artifact-cache cleanup.
+fn retain_manifest_bytes(state: &AppState, document: &CachedManifestDocument) -> CommandResult<()> {
+    let root = state
+        .inner
+        .store
+        .paths()
+        .metadata
+        .join("manifests-by-sha256");
+    fs::create_dir_all(&root)?;
+    for cached in document.mods.iter().chain(&document.runtimes) {
+        let hash = Hash256::digest(cached.json.as_bytes());
+        let path = root.join(format!("{hash}.json"));
+        if !path.exists() {
+            write_json_atomic(&path, &cached.json)?;
+        }
+    }
+    Ok(())
 }
 
 fn manifest_cache_path(state: &AppState, generation: u64) -> PathBuf {
@@ -526,6 +586,43 @@ fn read_success_limited(response: Response, maximum: u64) -> CommandResult<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_metadata_survives_registry_generations_and_rejects_corruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::initialize_for_test(temp.path()).unwrap();
+        let old = "{\"name\":\"Installed version metadata\"}";
+        let old_hash = Hash256::digest(old.as_bytes()).to_string();
+        let mut document = CachedManifestDocument {
+            schema_version: 1,
+            generation: 1,
+            mods: vec![CachedManifest {
+                id: "fixture.mod".into(),
+                version: "1.0.0".into(),
+                json: old.into(),
+            }],
+            runtimes: vec![],
+        };
+        retain_manifest_bytes(&state, &document).unwrap();
+        document.generation = 2;
+        document.mods[0].version = "2.0.0".into();
+        document.mods[0].json = "{\"name\":\"New version metadata\"}".into();
+        retain_manifest_bytes(&state, &document).unwrap();
+        assert_eq!(
+            retained_manifest_json(&state.inner.store, &old_hash).as_deref(),
+            Some(old)
+        );
+        let path = state
+            .inner
+            .store
+            .paths()
+            .metadata
+            .join("manifests-by-sha256")
+            .join(format!("{old_hash}.json"));
+        write_json_atomic(&path, &"modified metadata").unwrap();
+        assert!(retained_manifest_json(&state.inner.store, &old_hash).is_none());
+        assert!(retained_manifest_json(&state.inner.store, "../escape").is_none());
+    }
 
     #[test]
     fn default_host_is_used_without_persisted_override() {

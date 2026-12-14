@@ -18,7 +18,17 @@ export function ErrorAlert({
 }) {
   const { t } = useI18n();
   const integrity = isIntegrityError(error);
-  const message = error instanceof Error ? error.message : String(error);
+  const message =
+    error instanceof BackendError && error.code === "runtime-registry-not-ready"
+      ? t("runtimeUnavailableHint")
+      : error instanceof BackendError &&
+          error.code === "runtime-version-not-found"
+        ? t("runtimeVersionUnavailable")
+        : error instanceof BackendError && error.code === "runtime-not-managed"
+          ? t("runtimeUnmanaged")
+          : error instanceof Error
+            ? error.message
+            : String(error);
   return (
     <div
       className={`error-alert ${integrity ? "integrity-error" : ""}`}

@@ -58,6 +58,121 @@ fn adopt(
 }
 
 #[test]
+fn installation_source_is_discarded_and_legacy_receipts_update_and_uninstall_identically() {
+    for legacy_source in ["owned", "adopted"] {
+        let fixture = fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let path = "BepInEx/plugins/example.unified.dll";
+        let (manifest, archive) = make_mod_archive(
+            temp.path(),
+            "example.unified",
+            "1.0.0",
+            &[("plugin.dll", path, b"one")],
+            Vec::new(),
+            &fixture.assembly_sha256,
+        );
+        if legacy_source == "owned" {
+            let package = prepare_mod(&fixture, &manifest, &archive);
+            fixture
+                .manager
+                .install(&fixture.game, &[package], DeploymentOptions::default())
+                .unwrap();
+        } else {
+            fs::create_dir_all(fixture.game.join("BepInEx/plugins")).unwrap();
+            fs::write(fixture.game.join(path), b"one").unwrap();
+            let candidate = RegisteredVersion {
+                manifest: manifest.clone(),
+                manifest_sha256: manifest_sha(&manifest),
+            };
+            fixture
+                .manager
+                .adopt(
+                    &fixture.game,
+                    &manifest,
+                    candidate.manifest_sha256.clone(),
+                    &[candidate],
+                )
+                .unwrap();
+        }
+        let state = fixture.manager.state(&fixture.game).unwrap();
+        let installed = &state.installed_mods["example.unified"];
+        let serialized = serde_json::to_value(installed).unwrap();
+        assert!(serialized.get("ownership").is_none());
+        let mut legacy = serialized.clone();
+        legacy["ownership"] = legacy_source.into();
+        let decoded: annw_mod_local::InstalledMod = serde_json::from_value(legacy).unwrap();
+        assert_eq!(&decoded, installed);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), serialized);
+
+        let mut invalid = serialized;
+        invalid["unrecognized_field"] = true.into();
+        assert!(serde_json::from_value::<annw_mod_local::InstalledMod>(invalid).is_err());
+
+        let mut legacy_state = serde_json::to_value(state).unwrap();
+        legacy_state["installed_mods"]["example.unified"]["ownership"] = legacy_source.into();
+        let key = fixture.manager.instance_key(&fixture.game);
+        fs::write(
+            fixture.manager.store().state_path(&key),
+            serde_json::to_vec(&legacy_state).unwrap(),
+        )
+        .unwrap();
+        let (upgrade, archive) = make_mod_archive(
+            temp.path(),
+            "example.unified",
+            "2.0.0",
+            &[("plugin.dll", path, b"two")],
+            Vec::new(),
+            &fixture.assembly_sha256,
+        );
+        let package = prepare_mod(&fixture, &upgrade, &archive);
+        fixture
+            .manager
+            .install(&fixture.game, &[package], DeploymentOptions::default())
+            .unwrap();
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), b"two");
+        fixture
+            .manager
+            .uninstall(&fixture.game, "example.unified")
+            .unwrap();
+        assert!(!fixture.game.join(path).exists());
+    }
+}
+
+#[test]
+fn absent_bepinex_or_payload_parents_are_not_adoption_io_errors() {
+    let fixture = fixture();
+    let temp = tempfile::tempdir().unwrap();
+    let candidate = registered(
+        temp.path(),
+        &fixture.assembly_sha256,
+        "1.0.0",
+        b"plugin",
+        true,
+    );
+    for parent in ["", "BepInEx", "BepInEx/plugins"] {
+        if !parent.is_empty() {
+            fs::create_dir_all(fixture.game.join(parent)).unwrap();
+        }
+        let error = adopt(&fixture.game, &candidate, std::slice::from_ref(&candidate)).unwrap_err();
+        assert!(
+            matches!(error, LocalError::AdoptionRejected { .. }),
+            "{parent}: {error}"
+        );
+        assert!(!fixture
+            .game
+            .join("BepInEx/plugins/example.adopt.dll")
+            .exists());
+        assert!(!fixture.game.join("BepInEx/config").exists());
+    }
+    assert!(fixture
+        .manager
+        .state(&fixture.game)
+        .unwrap()
+        .installed_mods
+        .is_empty());
+}
+
+#[test]
 fn adoption_requires_exact_unique_complete_identity_match_and_never_writes() {
     let fixture = fixture();
     fs::create_dir_all(fixture.game.join("BepInEx/plugins")).unwrap();

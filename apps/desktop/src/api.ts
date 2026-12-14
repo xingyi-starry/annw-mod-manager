@@ -2,7 +2,6 @@ import type { Language } from "./i18n";
 
 /** Shared frontend/backend contract. All Rust command arguments use camelCase. */
 export type Health = "complete" | "modified" | "missing" | "conflict";
-export type ModSource = "manager" | "adopted";
 export type CompatibilityLevel = "compatible" | "warning" | "incompatible";
 export type OperationKind = "install" | "update" | "uninstall" | "verify";
 
@@ -15,6 +14,7 @@ export interface GameCandidate {
 
 export interface BepInExStatus {
   installed: boolean;
+  managed: boolean;
   version?: string;
   architecture?: "x64";
   healthy: boolean;
@@ -55,7 +55,6 @@ export interface ModVersion {
   publishedAt: string;
   files: ModFile[];
   dependencies: ModDependency[];
-  optionalDependencies: ModDependency[];
   conflicts: ModDependency[];
   gameVersions: string[];
   bepInExVersions: string[];
@@ -78,7 +77,6 @@ export interface InstalledMod {
   id: string;
   name: string;
   version: string;
-  source: ModSource;
   health: Health;
   latestVersion?: string;
   path: string;
@@ -97,8 +95,18 @@ export interface BootstrapData {
   game?: GameContext;
   registry: RegistryStatus;
   mods: RemoteMod[];
+  runtimeVersions: string[];
   installed: InstalledMod[];
   settings: Settings;
+}
+
+export interface InstallSelection {
+  modId: string;
+  version: string;
+}
+export interface LocalState {
+  game?: GameContext;
+  installed: InstalledMod[];
 }
 
 export interface CompatibilityWarning {
@@ -107,6 +115,8 @@ export interface CompatibilityWarning {
     | "game-version"
     | "bepinex-version"
     | "assembly-mismatch"
+    | "runtime-requirement"
+    | "runtime-removed"
     | "dependency-conflict";
   message: string;
 }
@@ -239,13 +249,25 @@ export const discoverGames = () =>
   invokeCommand<GameCandidate[]>("discover_games");
 export const selectGameRoot = (root: string) =>
   invokeCommand<BootstrapData>("select_game_root", { root });
+export const chooseGameDirectory = () =>
+  invokeCommand<string | null>("choose_game_directory");
 export const bootstrap = () => invokeCommand<BootstrapData>("bootstrap");
 export const refreshRegistry = () =>
-  invokeCommand<{ mods: RemoteMod[]; registry: RegistryStatus }>(
-    "refresh_registry",
-  );
+  invokeCommand<{
+    mods: RemoteMod[];
+    registry: RegistryStatus;
+    runtimeVersions: string[];
+  }>("refresh_registry");
 export const planInstall = (modId: string, version: string) =>
   invokeCommand<InstallPlan>("plan_install", { modId, version });
+export const planRuntimeInstall = (version: string) =>
+  invokeCommand<InstallPlan>("plan_runtime_install", { version });
+export const planRuntimeUninstall = () =>
+  invokeCommand<UninstallPlan>("plan_runtime_uninstall");
+export const planInstallMany = (selections: InstallSelection[]) =>
+  invokeCommand<InstallPlan>("plan_install_many", { selections });
+export const refreshLocalState = () =>
+  invokeCommand<LocalState>("refresh_local_state");
 export const installMod = (plan: InstallPlan, backupConflicts: boolean) =>
   invokeCommand<OperationResult>("install_mod", { plan, backupConflicts });
 export const planUninstall = (modId: string) =>
@@ -299,6 +321,7 @@ const mockGame: GameContext = {
     "B10F623D82BD1307C334D8AE9EBC5E24C7D8C94D1F4BFFF91BFBD25666D7DFBA",
   bepInEx: {
     installed: true,
+    managed: true,
     version: "5.4.23.5",
     architecture: "x64",
     healthy: true,
@@ -351,9 +374,6 @@ const mockMods: RemoteMod[] = [
           ...baseDependencies,
           { id: "annw-tools", name: "ANNW Tools", version: "1.2.0" },
         ],
-        optionalDependencies: [
-          { id: "annw-music", name: "ANNW Music", version: "1.0.0" },
-        ],
         conflicts: [
           { id: "legacy-balance", name: "Legacy Balance Pack", version: "*" },
         ],
@@ -370,7 +390,6 @@ const mockMods: RemoteMod[] = [
         publishedAt: "2026-11-05",
         files: files("ANNWRebalanced", "1.4.2"),
         dependencies: baseDependencies,
-        optionalDependencies: [],
         conflicts: [],
         gameVersions: ["1.0.11"],
         bepInExVersions: ["5.4.22"],
@@ -400,7 +419,6 @@ const mockMods: RemoteMod[] = [
         publishedAt: "2026-12-02",
         files: files("ANNWCore", "2.3.1"),
         dependencies: [],
-        optionalDependencies: [],
         conflicts: [],
         gameVersions: ["1.0.12"],
         bepInExVersions: ["5.4.23.5"],
@@ -428,7 +446,6 @@ const mockMods: RemoteMod[] = [
         publishedAt: "2026-12-08",
         files: files("SkirmishPlus", "0.9.4"),
         dependencies: [],
-        optionalDependencies: [],
         conflicts: [],
         gameVersions: ["1.0.12"],
         bepInExVersions: ["5.4.23.5"],
@@ -442,7 +459,6 @@ let mockInstalled: InstalledMod[] = [
     id: "annw-core",
     name: "ANNW Core",
     version: "2.3.1",
-    source: "manager",
     health: "complete",
     path: "BepInEx\\plugins\\ANNWCore",
   },
@@ -450,7 +466,6 @@ let mockInstalled: InstalledMod[] = [
     id: "community-hud",
     name: "Community HUD",
     version: "0.8.2",
-    source: "adopted",
     health: "modified",
     path: "BepInEx\\plugins\\CommunityHUD",
   },
@@ -480,6 +495,7 @@ function makeBootstrap(): BootstrapData {
       refreshedAt: "2026-12-14T06:00:00Z",
     },
     mods: mockMods,
+    runtimeVersions: ["5.4.23.5"],
     installed: mockInstalled,
     settings: mockSettings,
   };
@@ -576,6 +592,34 @@ async function mockInvoke<T>(
 ): Promise<T> {
   await Promise.resolve();
   switch (command) {
+    case "refresh_local_state":
+      return {
+        game: structuredClone(mockGame),
+        installed: structuredClone(mockInstalled),
+      } as T;
+    case "plan_install_many": {
+      const selections = args.selections as InstallSelection[];
+      if (!selections.length)
+        throw new BackendError("Empty selection.", "invalid-selection");
+      const plans = selections.map((selection) =>
+        createInstallPlan(selection.modId, selection.version),
+      );
+      const downloads = new Map(
+        plans
+          .flatMap((plan) => plan.downloads)
+          .map((download) => [download.modId, download]),
+      );
+      return {
+        ...plans[0],
+        operationId: `mock-batch-${Date.now()}`,
+        downloads: [...downloads.values()],
+        targetPaths: [...new Set(plans.flatMap((plan) => plan.targetPaths))],
+        warnings: plans.flatMap((plan) => plan.warnings),
+        conflicts: plans.flatMap((plan) => plan.conflicts),
+      } as T;
+    }
+    case "choose_game_directory":
+      return null as T;
     case "bootstrap":
       return makeBootstrap() as T;
     case "select_game_root":
@@ -586,10 +630,55 @@ async function mockInvoke<T>(
     case "refresh_registry":
       return {
         mods: mockMods,
+        runtimeVersions: ["5.4.23.5"],
         registry: {
           ...makeBootstrap().registry,
           refreshedAt: new Date().toISOString(),
         },
+      } as T;
+    case "plan_runtime_install": {
+      const version = String(args.version);
+      if (!makeBootstrap().runtimeVersions.includes(version))
+        throw new BackendError(
+          "Runtime version not found.",
+          "version-not-found",
+        );
+      return {
+        operationId: `mock-runtime-install-${Date.now()}`,
+        modId: "bepinex",
+        version,
+        downloads: [
+          {
+            modId: "bepinex",
+            name: "BepInEx",
+            version,
+            url: "https://example.invalid/bepinex.zip",
+            sha256: "ab".repeat(32),
+            size: 1000,
+          },
+        ],
+        targetPaths: [
+          "winhttp.dll",
+          "doorstop_config.ini",
+          ".doorstop_version",
+          "BepInEx/core/BepInEx.dll",
+        ].map((path) => `${mockGame.root}\\${path}`),
+        warnings: [],
+        conflicts: [],
+      } as T;
+    }
+    case "plan_runtime_uninstall":
+      if (!mockGame.bepInEx.managed)
+        throw new BackendError("Runtime is not managed.", "not-installed");
+      return {
+        operationId: `mock-runtime-uninstall-${Date.now()}`,
+        modId: "bepinex",
+        version: mockGame.bepInEx.version,
+        targetPaths: [
+          `${mockGame.root}\\winhttp.dll`,
+          `${mockGame.root}\\BepInEx\\core\\BepInEx.dll`,
+        ],
+        warnings: [{ level: "warning", code: "runtime-removed", message: "" }],
       } as T;
     case "plan_install":
       return createInstallPlan(String(args.modId), String(args.version)) as T;
@@ -621,19 +710,43 @@ async function mockInvoke<T>(
         total: 2,
         message: "Verifying package signatures and hashes…",
       });
-      const mod = mockMods.find((item) => item.id === plan.modId)!;
-      mockInstalled = [
-        ...mockInstalled.filter((item) => item.id !== plan.modId),
-        {
-          id: mod.id,
-          name: mod.name,
+      if (plan.modId === "bepinex") {
+        mockGame.bepInEx = {
+          installed: true,
+          managed: true,
+          healthy: true,
           version: plan.version,
-          source: "manager",
-          health: "complete",
-          latestVersion: undefined,
-          path: `BepInEx\\plugins\\${mod.id}`,
-        },
-      ];
+          architecture: "x64",
+          path: "BepInEx/core/BepInEx.dll",
+        };
+        emitMockProgress({
+          operationId: plan.operationId,
+          kind: "install",
+          status: "completed",
+          phase: "finished",
+          completed: 2,
+          total: 2,
+        });
+        return {
+          operationId: plan.operationId,
+          status: "completed",
+          message: "Runtime installed.",
+        } as T;
+      }
+      for (const download of plan.downloads) {
+        const mod = mockMods.find((item) => item.id === download.modId);
+        if (!mod) continue;
+        mockInstalled = [
+          ...mockInstalled.filter((item) => item.id !== mod.id),
+          {
+            id: mod.id,
+            name: mod.name,
+            version: download.version,
+            health: "complete",
+            path: `BepInEx\\plugins\\${mod.id}`,
+          },
+        ];
+      }
       emitMockProgress({
         operationId: plan.operationId,
         kind: "install",
@@ -659,6 +772,9 @@ async function mockInvoke<T>(
         completed: 0,
         total: 1,
       });
+      if (plan.modId === "bepinex") {
+        mockGame.bepInEx = { installed: false, managed: false, healthy: false };
+      }
       mockInstalled = mockInstalled.filter((item) => item.id !== plan.modId);
       emitMockProgress({
         operationId: plan.operationId,

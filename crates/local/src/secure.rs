@@ -156,6 +156,15 @@ impl GameRootDir {
         })
     }
 
+    /// Missing ancestors are an absent file too; inspection must never create them.
+    pub(crate) fn open_optional(&self, relative: &str) -> Result<Option<File>> {
+        match self.target(relative, false) {
+            Ok(target) => target.open_existing(AccessIntent::Read),
+            Err(error) if is_not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Enumerates exclusive-owned content through nofollow handles. Every entry
     /// is opened and checked for *all* Windows reparse bits, not just is_symlink.
     pub(crate) fn list_exclusive_files(&self, directory: &str) -> Result<Vec<(String, Snapshot)>> {

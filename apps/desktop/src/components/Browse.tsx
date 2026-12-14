@@ -1,9 +1,17 @@
-import { useMemo, useState } from "react";
-import type { GameContext, InstalledMod, ModVersion, RemoteMod } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import type {
+  GameContext,
+  InstalledMod,
+  InstallSelection,
+  ModVersion,
+  RemoteMod,
+} from "../api";
 import { formatBytes, isTauriRuntime } from "../api";
 import { useI18n } from "../i18n";
 import { Icon } from "./Icon";
 import { ModCard } from "./ModCard";
+import { availableAction, defaultVersion } from "../actions";
+import { SelectionBar } from "./SelectionBar";
 
 export function Browse({
   mods,
@@ -12,6 +20,8 @@ export function Browse({
   onRefresh,
   refreshing,
   onPlan,
+  onInstallMany,
+  busy,
 }: {
   mods: RemoteMod[];
   installed: InstalledMod[];
@@ -19,10 +29,13 @@ export function Browse({
   onRefresh: () => void;
   refreshing: boolean;
   onPlan: (modId: string, version: string) => void;
+  onInstallMany: (selections: InstallSelection[]) => void;
+  busy: boolean;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState("");
+  const [selection, setSelection] = useState<string[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const selected = mods.find((mod) => mod.id === selectedId);
   const tags = useMemo(
@@ -41,6 +54,44 @@ export function Browse({
     );
   }, [mods, query, tag]);
 
+  const actions = mods.flatMap((mod) => {
+    const action = availableAction(
+      mod,
+      installed.find((item) => item.id === mod.id),
+    );
+    return action ? [action] : [];
+  });
+  const selectedActions = actions.filter((action) =>
+    selection.includes(action.modId),
+  );
+  const visibleActions = actions.filter((action) =>
+    filtered.some((mod) => mod.id === action.modId),
+  );
+  const allSelected =
+    visibleActions.length > 0 &&
+    visibleActions.every((action) => selection.includes(action.modId));
+  useEffect(() => {
+    setSelection((current) =>
+      current.filter((id) =>
+        mods.some(
+          (mod) =>
+            mod.id === id &&
+            availableAction(
+              mod,
+              installed.find((item) => item.id === id),
+            ),
+        ),
+      ),
+    );
+  }, [mods, installed]);
+  function toggle(id: string) {
+    setSelection((current) =>
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id],
+    );
+  }
+
   if (selected)
     return (
       <ModDetail
@@ -49,6 +100,7 @@ export function Browse({
         game={game}
         onBack={() => setSelectedId(undefined)}
         onPlan={onPlan}
+        busy={busy}
       />
     );
   return (
@@ -97,26 +149,50 @@ export function Browse({
           )}
         </div>
       </div>
-      <div className="filter-row" aria-label={t("tags")}>
-        <button
-          className={`filter-pill ${!tag ? "active" : ""}`}
-          onClick={() => setTag("")}
-        >
-          {t("allTags")}
-          <span>{mods.length}</span>
-        </button>
-        {tags.map((item) => (
-          <button
-            key={item}
-            className={`filter-pill ${tag === item ? "active" : ""}`}
-            aria-pressed={tag === item}
-            onClick={() => setTag(item)}
-          >
-            {item}
-            <span>{mods.filter((mod) => mod.tags.includes(item)).length}</span>
-          </button>
-        ))}
-      </div>
+      {tags.length > 0 && (
+        <div className="filter-row" aria-label={t("tags")}>
+          {tags.map((item) => (
+            <button
+              key={item}
+              className={`filter-pill ${tag === item ? "active" : ""}`}
+              aria-pressed={tag === item}
+              onClick={() => setTag(tag === item ? "" : item)}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
+      {actions.length > 0 && (
+        <SelectionBar
+          count={selectedActions.length}
+          allSelected={allSelected}
+          someSelected={visibleActions.some((action) =>
+            selection.includes(action.modId),
+          )}
+          disabled={busy || !game}
+          onToggleAll={() =>
+            setSelection((current) =>
+              allSelected
+                ? current.filter(
+                    (id) =>
+                      !visibleActions.some((action) => action.modId === id),
+                  )
+                : [
+                    ...new Set([
+                      ...current,
+                      ...visibleActions.map((action) => action.modId),
+                    ]),
+                  ],
+            )
+          }
+          onInstall={() =>
+            onInstallMany(
+              selectedActions.map(({ modId, version }) => ({ modId, version })),
+            )
+          }
+        />
+      )}
       {filtered.length ? (
         <div className="mod-grid">
           {filtered.map((mod) => (
@@ -124,6 +200,14 @@ export function Browse({
               key={mod.id}
               mod={mod}
               onOpen={() => setSelectedId(mod.id)}
+              installed={installed.find((item) => item.id === mod.id)}
+              checked={selectedActions.some(
+                (action) => action.modId === mod.id,
+              )}
+              busy={busy}
+              canInstall={Boolean(game)}
+              onToggle={() => toggle(mod.id)}
+              onInstall={onPlan}
             />
           ))}
         </div>
@@ -167,15 +251,17 @@ function ModDetail({
   game,
   onBack,
   onPlan,
+  busy,
 }: {
   mod: RemoteMod;
   installed?: InstalledMod;
   game?: GameContext;
   onBack: () => void;
   onPlan: (modId: string, version: string) => void;
+  busy: boolean;
 }) {
   const { t, language } = useI18n();
-  const [version, setVersion] = useState(mod.versions[0].version);
+  const [version, setVersion] = useState(defaultVersion(mod)!.version);
   const selected =
     mod.versions.find((item) => item.version === version) ?? mod.versions[0];
   const compatible = dependencyMatches(selected, game);
@@ -206,7 +292,7 @@ function ModDetail({
         <button
           className="button primary install-top"
           onClick={() => onPlan(mod.id, selected.version)}
-          disabled={!game}
+          disabled={!game || busy}
         >
           <Icon name="download" />
           {installed ? t("update") : t("install")}
@@ -233,25 +319,24 @@ function ModDetail({
               </span>
             </div>
           </section>
-          <section className="content-card">
-            <div className="section-title">
-              <h2>{t("dependencies")}</h2>
-            </div>
-            <DependencyList
-              title={t("dependencies")}
-              values={selected.dependencies}
-            />
-            <DependencyList
-              title={t("optionalDependencies")}
-              values={selected.optionalDependencies}
-              optional
-            />
-            <DependencyList
-              title={t("conflicts")}
-              values={selected.conflicts}
-              conflict
-            />
-          </section>
+          {(selected.dependencies.length > 0 ||
+            selected.conflicts.length > 0) && (
+            <section className="content-card">
+              {selected.dependencies.length > 0 && (
+                <DependencyList
+                  title={t("dependencies")}
+                  values={selected.dependencies}
+                />
+              )}
+              {selected.conflicts.length > 0 && (
+                <DependencyList
+                  title={t("conflicts")}
+                  values={selected.conflicts}
+                  conflict
+                />
+              )}
+            </section>
+          )}
           <section className="content-card">
             <div className="section-title">
               <h2>{t("files")}</h2>
@@ -302,7 +387,7 @@ function ModDetail({
             <button
               className="button primary full"
               onClick={() => onPlan(mod.id, selected.version)}
-              disabled={!game}
+              disabled={!game || busy}
             >
               <Icon name="download" />
               {t("installVersion", { version: selected.version })}
@@ -359,12 +444,10 @@ async function openExternal(event: React.MouseEvent<HTMLAnchorElement>) {
 function DependencyList({
   title,
   values,
-  optional,
   conflict,
 }: {
   title: string;
   values: ModVersion["dependencies"];
-  optional?: boolean;
   conflict?: boolean;
 }) {
   const { t } = useI18n();
@@ -375,7 +458,7 @@ function DependencyList({
         values.map((dependency) => (
           <div className="dependency-row" key={dependency.id}>
             <span
-              className={`dependency-dot ${conflict ? "conflict-dot" : optional ? "optional-dot" : ""}`}
+              className={`dependency-dot ${conflict ? "conflict-dot" : ""}`}
             />
             <strong>{dependency.name}</strong>
             <code>
